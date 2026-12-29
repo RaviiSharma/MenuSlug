@@ -4,7 +4,7 @@ export const NO_STORE_HEADERS = {
   "Cache-Control": "no-store, must-revalidate",
 } as const;
 
-export const MAX_REQUEST_BODY_BYTES = 4 * 1024 * 1024; // 4 MB (accommodates 2MB base64 logo)
+export const MAX_REQUEST_BODY_BYTES = 3.5 * 1024 * 1024; // 3.5 MB (safely below Vercel's 4.5 MB limit)
 
 export function jsonSuccess<T>(payload: T, status = 200): NextResponse<T> {
   return NextResponse.json(payload, { status, headers: NO_STORE_HEADERS });

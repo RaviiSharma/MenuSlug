@@ -152,3 +152,25 @@ export function resolveSafeOrigin(
         : "https";
   return `${safeProto}://${safeHost}`;
 }
+
+/**
+ * Resolves the canonical live origin encoded into downloaded QR codes.
+ * Honors NEXT_PUBLIC_APP_URL when set so even Vercel preview builds encode your permanent domain.
+ */
+export function resolveCanonicalOrigin(
+  hostHeader: string | null,
+  protoHeader: string | null
+): string {
+  const configured = process.env.NEXT_PUBLIC_APP_URL?.trim();
+  if (configured) {
+    try {
+      const parsed = new URL(configured);
+      if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+        return parsed.origin;
+      }
+    } catch {
+      // Fall through to safe header-based origin
+    }
+  }
+  return resolveSafeOrigin(hostHeader, protoHeader);
+}

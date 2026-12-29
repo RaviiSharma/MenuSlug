@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import { FieldError } from "@/components/ui/FieldError";
 import { StatusBanner } from "@/components/ui/StatusBanner";
+import { optimizeLogoFile } from "@/lib/logo-optimizer";
 import { renderLogoPresetSvg } from "@/lib/qr-assets";
 import {
   BUILT_IN_TEMPLATES,
@@ -467,7 +468,7 @@ export function QrDesignStudio({
     });
   };
 
-  const processUploadedLogo = (file: File) => {
+  const processUploadedLogo = async (file: File) => {
     setLogoError(null);
     if (!ALLOWED_MIME_TYPES.has(file.type.toLowerCase())) {
       setLogoError("Please upload a JPG, JPEG, or PNG image.");
@@ -478,23 +479,19 @@ export function QrDesignStudio({
       return;
     }
 
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === "string") {
-        const shouldBumpEcc =
-          design.eccLevel === "L" || design.eccLevel === "M";
-        onChange({
-          ...design,
-          customLogoDataUrl: reader.result,
-          logoPreset: "none",
-          eccLevel: shouldBumpEcc ? "Q" : design.eccLevel,
-        });
-      }
-    };
-    reader.onerror = () => {
+    try {
+      const optimizedDataUrl = await optimizeLogoFile(file, 512);
+      const shouldBumpEcc =
+        design.eccLevel === "L" || design.eccLevel === "M";
+      onChange({
+        ...design,
+        customLogoDataUrl: optimizedDataUrl,
+        logoPreset: "none",
+        eccLevel: shouldBumpEcc ? "Q" : design.eccLevel,
+      });
+    } catch {
       setLogoError("Could not read that image file. Please try another.");
-    };
-    reader.readAsDataURL(file);
+    }
   };
 
   const allTemplates = useMemo(

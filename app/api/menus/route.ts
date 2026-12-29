@@ -5,32 +5,28 @@ import {
   parseJsonBodyWithLimit,
   verifySameOrigin,
 } from "@/lib/api-utils";
+import { isRequestAuthenticated } from "@/lib/auth";
 import {
-  buildDrivePreviewUrl,
-  buildDriveViewUrl,
-  extractDriveFileId,
-} from "@/lib/drive";
-import { getMenuBySlug, listMenus, saveMenu } from "@/lib/menu-store";
-import { normalizeQrDesign } from "@/lib/qr-design";
+  DatabaseUnavailableError,
+  DuplicateSlugError,
+} from "@/lib/db/mongodb";
+import { buildDrivePreviewUrl, buildDriveViewUrl } from "@/lib/drive";
+import { parseMenuPayload } from "@/lib/menu-payload";
+import { createMenu, getMenuBySlug, listMenus } from "@/lib/menu-store";
 import { checkRateLimit } from "@/lib/rate-limit";
-import {
-  clampQrSize,
-  DEFAULT_QR_BG_COLOR,
-  DEFAULT_QR_COLOR,
-  DEFAULT_SUBTITLE,
-  normalizeHexColor,
-  normalizeSlug,
-  SUBTITLE_MAX_LENGTH,
-  validateRestaurantName,
-  validateSlug,
-} from "@/lib/validation";
+import { normalizeSlug, validateSlug } from "@/lib/validation";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 export async function GET(request: Request) {
+  if (!isRequestAuthenticated(request)) {
+    return jsonError("Authentication required.", 401);
+  }
+
   const { searchParams } = new URL(request.url);
   const slugParam = searchParams.get("slug");
+  const includeArchived = searchParams.get("includeArchived") === "true";
 
   try {
     if (slugParam !== null) {
@@ -40,7 +36,7 @@ export async function GET(request: Request) {
         return jsonError(slugError, 400);
       }
 
-      const menu = await getMenuBySlug(slug);
+      const menu = await getMenuBySlug(slug, { includeArchived: true });
       if (!menu) {
         return jsonError(`No menu found for slug "${slug}".`, 404);
       }
@@ -52,17 +48,29 @@ export async function GET(request: Request) {
       });
     }
 
-    const menus = await listMenus();
+    const menus = await listMenus({ includeArchived });
     return jsonSuccess({ menus });
   } catch (error) {
+    if (error instanceof DatabaseUnavailableError) {
+      return jsonError(error.message, 503);
+    }
     console.error("GET /api/menus failed:", error);
     return jsonError("Unable to load saved menus.", 500);
   }
 }
 
+/**
+ * Create-only POST handler: rejects duplicate slugs with 409 Conflict so
+ * creating a new restaurant never silently overwrites another live QR code.
+ * Updates must use explicit PUT /api/menus/[slug].
+ */
 export async function POST(request: Request) {
   if (!verifySameOrigin(request)) {
     return jsonError("Cross-origin requests are not allowed.", 403);
+  }
+
+  if (!isRequestAuthenticated(request)) {
+    return jsonError("Authentication required.", 401);
   }
 
   const rateLimit = checkRateLimit(`menus-write:${getClientIp(request)}`, 40, 60_000);
@@ -80,74 +88,34 @@ export async function POST(request: Request) {
     return jsonError(parsedBody.error, parsedBody.status);
   }
 
-  const body = parsedBody.data;
-  const restaurantName =
-    typeof body.restaurantName === "string" ? body.restaurantName.trim() : "";
-  const slug = typeof body.slug === "string" ? normalizeSlug(body.slug) : "";
-  const rawDriveInput =
-    typeof body.driveInput === "string"
-      ? body.driveInput
-      : typeof body.driveUrl === "string"
-        ? body.driveUrl
-        : typeof body.driveFileId === "string"
-          ? body.driveFileId
-          : "";
-
-  const nameError = validateRestaurantName(restaurantName);
-  if (nameError) {
-    return jsonError(nameError, 400, { field: "restaurantName" });
+  const validated = parseMenuPayload(parsedBody.data);
+  if (!validated.ok) {
+    return jsonError(validated.error, 400, { field: validated.field });
   }
-
-  const slugError = validateSlug(slug);
-  if (slugError) {
-    return jsonError(slugError, 400, { field: "slug" });
-  }
-
-  const driveFileId = extractDriveFileId(rawDriveInput);
-  if (!driveFileId) {
-    return jsonError(
-      "Could not extract a Google Drive file ID. Paste a /file/d/<ID>/view share link or the raw file ID.",
-      400,
-      { field: "driveInput" }
-    );
-  }
-
-  const qrColor = normalizeHexColor(body.qrColor, DEFAULT_QR_COLOR);
-  const qrBgColor = normalizeHexColor(body.qrBgColor, DEFAULT_QR_BG_COLOR);
-  const qrSize = clampQrSize(body.qrSize);
-  const showLabel =
-    typeof body.showLabel === "boolean" ? body.showLabel : true;
-  const subtitle =
-    typeof body.subtitle === "string"
-      ? body.subtitle.trim().slice(0, SUBTITLE_MAX_LENGTH)
-      : DEFAULT_SUBTITLE;
-  const qrDesign = normalizeQrDesign(body.qrDesign, { qrColor, qrBgColor });
 
   try {
-    const { menu, created } = await saveMenu({
-      slug,
-      restaurantName,
-      driveFileId,
-      driveUrl: buildDriveViewUrl(driveFileId),
-      qrColor: qrDesign.dotColor.color,
-      qrBgColor: qrDesign.bgColor.color,
-      qrSize,
-      showLabel,
-      subtitle,
-      qrDesign,
-    });
-
+    const menu = await createMenu(validated.input);
     return jsonSuccess(
       {
         menu,
-        created,
+        created: true,
         menuPath: `/menu/${menu.slug}`,
         embedUrl: buildDrivePreviewUrl(menu.driveFileId),
         viewUrl: buildDriveViewUrl(menu.driveFileId),
       },
-      created ? 201 : 200
+      201
     );
   } catch (error) {
+    if (error instanceof DuplicateSlugError) {
+      return jsonError(
+        `Slug "${validated.input.slug}" is already used by another restaurant. Choose a different slug or click Edit on the existing menu to update it.`,
+        409,
+        { field: "slug", code: "DUPLICATE_SLUG" }
+      );
+    }
+    if (error instanceof DatabaseUnavailableError) {
+      return jsonError(error.message, 503);
+    }
     console.error("POST /api/menus failed:", error);
     return jsonError("Unable to save menu right now. Please try again.", 500);
   }

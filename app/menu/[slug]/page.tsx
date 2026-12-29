@@ -1,8 +1,9 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { MenuViewer } from "@/components/MenuViewer";
+import { DatabaseUnavailableError } from "@/lib/db/mongodb";
 import { checkDriveFileAccess } from "@/lib/drive";
-import { getMenuBySlug } from "@/lib/menu-store";
+import { getPublicMenuBySlug } from "@/lib/menu-store";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -15,24 +16,56 @@ export async function generateMetadata({
   params,
 }: MenuPageProps): Promise<Metadata> {
   const { slug } = await params;
-  const menu = await getMenuBySlug(slug);
+  try {
+    const menu = await getPublicMenuBySlug(slug);
+    if (!menu) {
+      return {
+        title: "Menu Not Found",
+        description: "The requested QR menu could not be found.",
+      };
+    }
 
-  if (!menu) {
     return {
-      title: "Menu Not Found",
-      description: "The requested QR menu could not be found.",
+      title: `${menu.restaurantName} Menu`,
+      description: `View the latest digital menu for ${menu.restaurantName}.`,
+    };
+  } catch {
+    return {
+      title: "Menu Temporarily Unavailable",
     };
   }
-
-  return {
-    title: `${menu.restaurantName} Menu`,
-    description: `View the latest digital menu for ${menu.restaurantName}.`,
-  };
 }
 
 export default async function CustomerMenuPage({ params }: MenuPageProps) {
   const { slug } = await params;
-  const menu = await getMenuBySlug(slug);
+
+  let menu;
+  try {
+    menu = await getPublicMenuBySlug(slug);
+  } catch (error) {
+    if (error instanceof DatabaseUnavailableError) {
+      return (
+        <main className="flex min-h-dvh items-center justify-center bg-canvas px-4 py-12 text-center">
+          <div className="w-full max-w-md rounded-2xl border border-border bg-surface p-7 shadow-sm">
+            <h1 className="text-xl font-extrabold text-ink">
+              Menu temporarily unavailable
+            </h1>
+            <p className="mt-2 text-sm text-ink-muted">
+              We&apos;re having trouble reaching the menu database. Please wait a
+              moment and refresh this page.
+            </p>
+            <a
+              href={`/menu/${encodeURIComponent(slug)}`}
+              className="btn-fx mt-5 inline-flex min-h-9 items-center justify-center rounded-lg bg-accent px-4 py-2 text-xs font-bold text-white hover:bg-accent-hover"
+            >
+              Try Again
+            </a>
+          </div>
+        </main>
+      );
+    }
+    throw error;
+  }
 
   if (!menu) {
     notFound();

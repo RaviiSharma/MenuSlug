@@ -5,6 +5,14 @@ import { MenuMaker } from "@/components/MenuMaker";
 import type { MenuRecord } from "@/lib/menu-store";
 import { DEFAULT_QR_DESIGN } from "@/lib/qr-design";
 
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({
+    replace: vi.fn(),
+    refresh: vi.fn(),
+    push: vi.fn(),
+  }),
+}));
+
 const SAMPLE_ID = "1EBdXDuZ44u5zLHbxQu4LHEhDwUOlIhJJ";
 
 const INITIAL_MENUS: MenuRecord[] = [
@@ -13,24 +21,23 @@ const INITIAL_MENUS: MenuRecord[] = [
     restaurantName: "Royal Spice",
     driveFileId: SAMPLE_ID,
     driveUrl: `https://drive.google.com/file/d/${SAMPLE_ID}/view`,
-    qrColor: "#231a1b",
+    status: "active",
+    qrColor: "#1c1917",
     qrBgColor: "#ffffff",
     qrSize: 240,
     showLabel: true,
     subtitle: "Scan to view our latest menu",
     qrDesign: DEFAULT_QR_DESIGN,
+    hasCustomLogo: false,
     createdAt: "2026-01-01T00:00:00.000Z",
     updatedAt: "2026-01-01T00:00:00.000Z",
+    archivedAt: null,
   },
 ];
 
 describe("MenuMaker component", () => {
   beforeEach(() => {
     window.localStorage.clear();
-    Object.defineProperty(navigator, "clipboard", {
-      value: { writeText: vi.fn().mockResolvedValue(undefined) },
-      configurable: true,
-    });
   });
 
   it("validates empty fields on New Menu submit and focuses first error", async () => {
@@ -53,7 +60,7 @@ describe("MenuMaker component", () => {
     expect(nameInput).toHaveFocus();
   });
 
-  it("auto-slugifies name, extracts Drive ID, publishes via API, and saves template", async () => {
+  it("auto-slugifies name, extracts Drive ID, publishes via POST, and saves template", async () => {
     const user = userEvent.setup();
     const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(
       new Response(
@@ -64,7 +71,8 @@ describe("MenuMaker component", () => {
             restaurantName: "Red Bistro",
             driveFileId: SAMPLE_ID,
             driveUrl: `https://drive.google.com/file/d/${SAMPLE_ID}/view`,
-            qrColor: "#231a1b",
+            status: "active",
+            qrColor: "#1c1917",
             qrBgColor: "#ffffff",
             qrSize: 240,
             showLabel: true,
@@ -72,6 +80,7 @@ describe("MenuMaker component", () => {
             qrDesign: DEFAULT_QR_DESIGN,
             createdAt: "2026-01-02T00:00:00.000Z",
             updatedAt: "2026-01-02T00:00:00.000Z",
+            archivedAt: null,
           },
         }),
         { status: 201 }
@@ -110,19 +119,23 @@ describe("MenuMaker component", () => {
         expect.objectContaining({ method: "POST" })
       );
     });
-    expect(await screen.findByText(/published permanent menu at \/menu\/red-bistro/i)).toBeInTheDocument();
-    expect(screen.getByText(/saved "red house" to templates/i)).toBeInTheDocument();
+    expect(await screen.findByText(/published "red bistro" at \/menu\/red-bistro/i)).toBeInTheDocument();
     expect(window.localStorage.getItem("menuslug_custom_templates_v1")).toContain("Red House");
   }, 15000);
 
-  it("supports inline delete cancel/confirm and copies permanent URL", async () => {
+  it("supports archive (soft-delete), restore, and copy permanent URL", async () => {
     const user = userEvent.setup();
     const clipboardSpy = vi
       .spyOn(navigator.clipboard, "writeText")
       .mockResolvedValue(undefined);
     const fetchMock = vi
       .spyOn(globalThis, "fetch")
-      .mockResolvedValue(new Response(JSON.stringify({ deleted: true }), { status: 200 }));
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ deleted: true, archived: true }), { status: 200 })
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ restored: true }), { status: 200 })
+      );
 
     render(
       <MenuMaker
@@ -136,22 +149,26 @@ describe("MenuMaker component", () => {
       "http://localhost:3000/menu/royal-spice"
     );
 
-    // Cancel first
-    await user.click(screen.getByRole("button", { name: /delete royal spice/i }));
-    await user.click(screen.getByRole("button", { name: /cancel/i }));
-    expect(fetchMock).not.toHaveBeenCalled();
-
-    // Confirm delete
-    await user.click(screen.getByRole("button", { name: /delete royal spice/i }));
-    await user.click(screen.getByRole("button", { name: /confirm/i }));
-
+    // Archive (soft-delete)
+    await user.click(screen.getByRole("button", { name: /archive royal spice/i }));
+    await user.click(screen.getByRole("button", { name: /^archive$/i }));
     await waitFor(() => {
       expect(fetchMock).toHaveBeenCalledWith(
         "/api/menus/royal-spice",
         expect.objectContaining({ method: "DELETE" })
       );
     });
-    expect(await screen.findByText(/no menus published yet/i)).toBeInTheDocument();
+
+    // Switch to Archived tab & restore
+    await user.click(screen.getByRole("tab", { name: /archived \(1\)/i }));
+    await user.click(screen.getByRole("button", { name: /restore/i }));
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/menus/royal-spice",
+        expect.objectContaining({ method: "PATCH" })
+      );
+    });
+    expect(await screen.findByText(/restored \/menu\/royal-spice/i)).toBeInTheDocument();
   });
 
   it("opens and closes the mobile QR preview dialog", async () => {

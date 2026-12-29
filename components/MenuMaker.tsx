@@ -2,9 +2,12 @@
 
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import {
+  Archive,
   Check,
   Copy,
+  Database,
   Download,
   ExternalLink,
   Eye,
@@ -12,10 +15,12 @@ import {
   ImageDown,
   Link2,
   Loader2,
+  LogOut,
   Pencil,
   Plus,
   QrCode,
   RefreshCw,
+  RotateCcw,
   ShieldCheck,
   Trash2,
   X,
@@ -52,12 +57,17 @@ import {
 interface MenuMakerProps {
   initialMenus: MenuRecord[];
   initialOrigin: string;
+  initialTemplates?: QrTemplate[];
+  authEnabled?: boolean;
+  storageMode?: "mongodb" | "local";
+  initialDbError?: string | null;
 }
 
 const CUSTOM_TEMPLATES_STORAGE_KEY = "menuslug_custom_templates_v1";
 
 type FieldKey = "restaurantName" | "slug" | "driveInput";
 type FieldErrors = Partial<Record<FieldKey, string>>;
+type ListFilter = "active" | "archived";
 
 interface PreviewPanelProps {
   permanentUrl: string;
@@ -68,7 +78,8 @@ interface PreviewPanelProps {
   qrDesign: QrDesignConfig;
   copiedSlug: string | null;
   isExportingPng: boolean;
-  isExistingSlug: boolean;
+  isSavedActive: boolean;
+  unsavedDownloadWarning: boolean;
   onCopyUrl: (slug: string) => void;
   onDownloadPng: () => void;
   onDownloadSvg: () => void;
@@ -83,7 +94,8 @@ function PreviewPanel({
   qrDesign,
   copiedSlug,
   isExportingPng,
-  isExistingSlug,
+  isSavedActive,
+  unsavedDownloadWarning,
   onCopyUrl,
   onDownloadPng,
   onDownloadSvg,
@@ -197,62 +209,98 @@ function PreviewPanel({
         </ul>
       </div>
 
-      {!isExistingSlug && (
-        <p className="mt-2 text-center text-xs text-accent-hover">
-          Tap <strong>Save &amp; Publish Menu</strong> so{" "}
-          <code className="font-mono">/menu/{effectiveSlug}</code> works when
-          guests scan this QR code.
-        </p>
+      {!isSavedActive && (
+        <div
+          role={unsavedDownloadWarning ? "alert" : "status"}
+          className="mt-3 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-center text-xs text-amber-950"
+        >
+          {unsavedDownloadWarning ? (
+            <strong>
+              Not saved yet! Tap Save &amp; Publish Menu first, or tap download
+              again to export this draft anyway.
+            </strong>
+          ) : (
+            <>
+              Tap <strong>Save &amp; Publish Menu</strong> so{" "}
+              <code className="font-mono">/menu/{effectiveSlug}</code> works
+              when guests scan this QR code.
+            </>
+          )}
+        </div>
       )}
     </>
   );
 }
 
-export function MenuMaker({ initialMenus, initialOrigin }: MenuMakerProps) {
-  const initialMenu = initialMenus[0];
+export function MenuMaker({
+  initialMenus,
+  initialOrigin,
+  initialTemplates = [],
+  authEnabled = false,
+  storageMode = "local",
+  initialDbError = null,
+}: MenuMakerProps) {
+  const router = useRouter();
+  const activeInitial = initialMenus.find((m) => m.status !== "archived");
 
   const [menus, setMenus] = useState<MenuRecord[]>(initialMenus);
   const [origin, setOrigin] = useState<string>(initialOrigin);
+  const [listFilter, setListFilter] = useState<ListFilter>("active");
+
+  // Track which existing live slug is explicitly being edited (null = create mode!)
+  const [editingSlug, setEditingSlug] = useState<string | null>(
+    activeInitial?.slug ?? null
+  );
 
   // Form fields
   const [restaurantName, setRestaurantName] = useState(
-    initialMenu?.restaurantName ?? "Royal Spice"
+    activeInitial?.restaurantName ?? "Royal Spice"
   );
-  const [slug, setSlug] = useState(initialMenu?.slug ?? "royal-spice");
-  const [slugLocked, setSlugLocked] = useState(Boolean(initialMenu));
+  const [slug, setSlug] = useState(activeInitial?.slug ?? "royal-spice");
+  const [slugLocked, setSlugLocked] = useState(Boolean(activeInitial));
   const [driveInput, setDriveInput] = useState(
-    initialMenu?.driveUrl ?? buildDriveViewUrl(EXAMPLE_DRIVE_ID)
+    activeInitial?.driveUrl ?? buildDriveViewUrl(EXAMPLE_DRIVE_ID)
   );
-  const [showLabel, setShowLabel] = useState(initialMenu?.showLabel ?? true);
+  const [showLabel, setShowLabel] = useState(activeInitial?.showLabel ?? true);
   const [subtitle, setSubtitle] = useState(
-    initialMenu?.subtitle ?? DEFAULT_SUBTITLE
+    activeInitial?.subtitle ?? DEFAULT_SUBTITLE
   );
   const [qrDesign, setQrDesign] = useState<QrDesignConfig>(() =>
-    normalizeQrDesign(initialMenu?.qrDesign, {
-      qrColor: initialMenu?.qrColor,
-      qrBgColor: initialMenu?.qrBgColor,
+    normalizeQrDesign(activeInitial?.qrDesign, {
+      qrColor: activeInitial?.qrColor,
+      qrBgColor: activeInitial?.qrBgColor,
     })
   );
 
-  // Custom saved templates (stored in browser localStorage)
-  const [customTemplates, setCustomTemplates] = useState<QrTemplate[]>([]);
+  // Custom saved templates (synced via MongoDB Atlas when connected, localStorage fallback)
+  const [customTemplates, setCustomTemplates] =
+    useState<QrTemplate[]>(initialTemplates);
   const [saveAsTemplate, setSaveAsTemplate] = useState(false);
   const [templateName, setTemplateName] = useState("");
 
   // Interaction & feedback state
   const [errors, setErrors] = useState<FieldErrors>({});
   const [isSaving, setIsSaving] = useState(false);
+  const [isLoadingEditSlug, setIsLoadingEditSlug] = useState<string | null>(
+    null
+  );
   const [isExportingPng, setIsExportingPng] = useState(false);
+  const [unsavedDownloadWarnedSlug, setUnsavedDownloadWarnedSlug] = useState<
+    string | null
+  >(null);
   const [statusMessage, setStatusMessage] = useState<{
     type: "success" | "error";
     text: string;
-  } | null>(null);
+  } | null>(
+    initialDbError ? { type: "error", text: initialDbError } : null
+  );
   const [copiedSlug, setCopiedSlug] = useState<string | null>(null);
-  const [pendingDeleteSlug, setPendingDeleteSlug] = useState<string | null>(
+  const [pendingActionSlug, setPendingActionSlug] = useState<string | null>(
     null
   );
-  const [deletingSlug, setDeletingSlug] = useState<string | null>(null);
+  const [busySlug, setBusySlug] = useState<string | null>(null);
   const [mobilePreviewOpen, setMobilePreviewOpen] = useState(false);
+  const [isLoggingOut, setIsLoggingOut] = useState(false);
 
   const mobileDialogRef = useRef<HTMLDialogElement | null>(null);
   const nameInputRef = useRef<HTMLInputElement | null>(null);
@@ -268,37 +316,43 @@ export function MenuMaker({ initialMenus, initialOrigin }: MenuMakerProps) {
 
   useEffect(() => {
     if (typeof window === "undefined") return;
-    setOrigin(window.location.origin);
-    try {
-      const stored = window.localStorage.getItem(CUSTOM_TEMPLATES_STORAGE_KEY);
-      if (stored) {
-        const parsed: unknown = JSON.parse(stored);
-        if (Array.isArray(parsed)) {
-          setCustomTemplates(
-            parsed
-              .filter(
-                (t): t is Record<string, unknown> =>
-                  Boolean(t) &&
-                  typeof t === "object" &&
-                  typeof (t as Record<string, unknown>).id === "string" &&
-                  typeof (t as Record<string, unknown>).name === "string"
-              )
-              .map((t) => ({
-                id: String(t.id),
-                name: String(t.name),
-                description:
-                  typeof t.description === "string" ? t.description : "",
-                design: normalizeQrDesign(t.design),
-              }))
-          );
-        }
-      }
-    } catch {
-      // Ignore storage access errors in restricted mobile browsers
+    // Keep server-provided NEXT_PUBLIC_APP_URL if pinned; only replace localhost fallback
+    if (initialOrigin.includes("localhost") || initialOrigin.includes("127.0.0.1")) {
+      setOrigin(window.location.origin);
     }
-  }, []);
 
-  const persistCustomTemplates = (next: QrTemplate[]) => {
+    if (initialTemplates.length === 0 && storageMode === "local") {
+      try {
+        const stored = window.localStorage.getItem(CUSTOM_TEMPLATES_STORAGE_KEY);
+        if (stored) {
+          const parsed: unknown = JSON.parse(stored);
+          if (Array.isArray(parsed)) {
+            setCustomTemplates(
+              parsed
+                .filter(
+                  (t): t is Record<string, unknown> =>
+                    Boolean(t) &&
+                    typeof t === "object" &&
+                    typeof (t as Record<string, unknown>).id === "string" &&
+                    typeof (t as Record<string, unknown>).name === "string"
+                )
+                .map((t) => ({
+                  id: String(t.id),
+                  name: String(t.name),
+                  description:
+                    typeof t.description === "string" ? t.description : "",
+                  design: normalizeQrDesign(t.design),
+                }))
+            );
+          }
+        }
+      } catch {
+        // Ignore restricted storage errors
+      }
+    }
+  }, [initialOrigin, initialTemplates.length, storageMode]);
+
+  const persistLocalTemplates = (next: QrTemplate[]) => {
     setCustomTemplates(next);
     try {
       window.localStorage.setItem(
@@ -310,8 +364,29 @@ export function MenuMaker({ initialMenus, initialOrigin }: MenuMakerProps) {
     }
   };
 
-  const handleDeleteCustomTemplate = (id: string) => {
-    persistCustomTemplates(customTemplates.filter((t) => t.id !== id));
+  const handleDeleteCustomTemplate = async (id: string) => {
+    if (storageMode === "mongodb") {
+      try {
+        const res = await fetch(`/api/templates?id=${encodeURIComponent(id)}`, {
+          method: "DELETE",
+        });
+        if (!res.ok) {
+          setStatusMessage({
+            type: "error",
+            text: "Could not delete template from database.",
+          });
+          return;
+        }
+        setCustomTemplates((prev) => prev.filter((t) => t.id !== id));
+      } catch {
+        setStatusMessage({
+          type: "error",
+          text: "Network error deleting template.",
+        });
+      }
+      return;
+    }
+    persistLocalTemplates(customTemplates.filter((t) => t.id !== id));
   };
 
   const extractedFileId = useMemo(
@@ -319,7 +394,8 @@ export function MenuMaker({ initialMenus, initialOrigin }: MenuMakerProps) {
     [driveInput]
   );
 
-  const effectiveSlug = normalizeSlug(slug) || "your-menu";
+  const normalizedSlug = normalizeSlug(slug);
+  const effectiveSlug = normalizedSlug || "your-menu";
   const permanentUrl = `${origin}/menu/${effectiveSlug}`;
 
   const contrastRatio = useMemo(() => {
@@ -335,10 +411,23 @@ export function MenuMaker({ initialMenus, initialOrigin }: MenuMakerProps) {
   }, [qrDesign]);
   const hasLowContrast = !qrDesign.transparentBackground && contrastRatio < 3;
 
-  const isExistingSlug = useMemo(
-    () => menus.some((item) => item.slug === normalizeSlug(slug)),
-    [menus, slug]
+  const isSavedActive = useMemo(
+    () =>
+      menus.some(
+        (item) => item.slug === normalizedSlug && item.status !== "archived"
+      ),
+    [menus, normalizedSlug]
   );
+
+  const activeMenus = useMemo(
+    () => menus.filter((m) => m.status !== "archived"),
+    [menus]
+  );
+  const archivedMenus = useMemo(
+    () => menus.filter((m) => m.status === "archived"),
+    [menus]
+  );
+  const visibleMenus = listFilter === "active" ? activeMenus : archivedMenus;
 
   const validateSingleField = (key: FieldKey, value: string): string | null => {
     if (key === "restaurantName") return validateRestaurantName(value);
@@ -362,19 +451,21 @@ export function MenuMaker({ initialMenus, initialOrigin }: MenuMakerProps) {
   const handleNameChange = (value: string) => {
     setRestaurantName(value);
     clearFieldError("restaurantName");
-    if (!slugLocked) {
+    if (!slugLocked && !editingSlug) {
       setSlug(slugify(value));
       clearFieldError("slug");
     }
   };
 
   const handleSlugChange = (value: string) => {
+    if (editingSlug) return;
     setSlugLocked(true);
     const cleaned = value
       .toLowerCase()
       .replace(/[^a-z0-9-\s]/g, "")
       .replace(/\s+/g, "-");
     setSlug(cleaned);
+    setUnsavedDownloadWarnedSlug(null);
     clearFieldError("slug");
   };
 
@@ -397,6 +488,7 @@ export function MenuMaker({ initialMenus, initialOrigin }: MenuMakerProps) {
   };
 
   const handleStartNew = () => {
+    setEditingSlug(null);
     setRestaurantName("");
     setSlug("");
     setSlugLocked(false);
@@ -406,28 +498,54 @@ export function MenuMaker({ initialMenus, initialOrigin }: MenuMakerProps) {
     setQrDesign(normalizeQrDesign(DEFAULT_QR_DESIGN));
     setSaveAsTemplate(false);
     setTemplateName("");
+    setUnsavedDownloadWarnedSlug(null);
     setErrors({});
     setStatusMessage(null);
     nameInputRef.current?.focus();
   };
 
-  const handleLoadMenu = (menu: MenuRecord) => {
-    setRestaurantName(menu.restaurantName);
-    setSlug(menu.slug);
+  const handleLoadMenu = async (menu: MenuRecord) => {
+    let hydratedMenu = menu;
+    // Fetch full record (including custom logo binary) when list response omitted it
+    if (
+      menu.hasCustomLogo &&
+      !menu.qrDesign?.customLogoDataUrl &&
+      storageMode === "mongodb"
+    ) {
+      setIsLoadingEditSlug(menu.slug);
+      try {
+        const res = await fetch(`/api/menus/${encodeURIComponent(menu.slug)}`);
+        if (res.ok) {
+          const data = await res.json();
+          if (data.menu) hydratedMenu = data.menu as MenuRecord;
+        }
+      } catch {
+        // Proceed with non-logo fields safely
+      } finally {
+        setIsLoadingEditSlug(null);
+      }
+    }
+
+    setEditingSlug(hydratedMenu.slug);
+    setRestaurantName(hydratedMenu.restaurantName);
+    setSlug(hydratedMenu.slug);
     setSlugLocked(true);
-    setDriveInput(menu.driveUrl || buildDriveViewUrl(menu.driveFileId));
-    setShowLabel(menu.showLabel);
-    setSubtitle(menu.subtitle);
+    setDriveInput(
+      hydratedMenu.driveUrl || buildDriveViewUrl(hydratedMenu.driveFileId)
+    );
+    setShowLabel(hydratedMenu.showLabel);
+    setSubtitle(hydratedMenu.subtitle);
     setQrDesign(
-      normalizeQrDesign(menu.qrDesign, {
-        qrColor: menu.qrColor,
-        qrBgColor: menu.qrBgColor,
+      normalizeQrDesign(hydratedMenu.qrDesign, {
+        qrColor: hydratedMenu.qrColor,
+        qrBgColor: hydratedMenu.qrBgColor,
       })
     );
+    setUnsavedDownloadWarnedSlug(null);
     setErrors({});
     setStatusMessage({
       type: "success",
-      text: `Loaded "${menu.restaurantName}" (/menu/${menu.slug}) for editing.`,
+      text: `Loaded "${hydratedMenu.restaurantName}" (/menu/${hydratedMenu.slug}) for editing. Slug is locked so printed QR codes stay valid.`,
     });
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
@@ -462,12 +580,17 @@ export function MenuMaker({ initialMenus, initialOrigin }: MenuMakerProps) {
 
     setIsSaving(true);
     try {
-      const response = await fetch("/api/menus", {
-        method: "POST",
+      const targetUrl = editingSlug
+        ? `/api/menus/${encodeURIComponent(editingSlug)}`
+        : "/api/menus";
+      const method = editingSlug ? "PUT" : "POST";
+
+      const response = await fetch(targetUrl, {
+        method,
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           restaurantName: restaurantName.trim(),
-          slug: normalizeSlug(slug),
+          slug: normalizedSlug,
           driveInput: driveInput.trim(),
           qrColor: qrDesign.dotColor.color,
           qrBgColor: qrDesign.bgColor.color,
@@ -478,13 +601,19 @@ export function MenuMaker({ initialMenus, initialOrigin }: MenuMakerProps) {
         }),
       });
 
-      const data = await response.json();
+      const data = await response.json().catch(() => ({}));
+      if (response.status === 401) {
+        router.replace("/login");
+        return;
+      }
+
       if (!response.ok) {
         if (
           data.field &&
           ["restaurantName", "slug", "driveInput"].includes(data.field)
         ) {
           setErrors({ [data.field]: data.error });
+          if (data.field === "slug") slugInputRef.current?.focus();
         }
         setStatusMessage({
           type: "error",
@@ -494,8 +623,10 @@ export function MenuMaker({ initialMenus, initialOrigin }: MenuMakerProps) {
       }
 
       const savedMenu = data.menu as MenuRecord;
+      setEditingSlug(savedMenu.slug);
       setSlugLocked(true);
       setDriveInput(savedMenu.driveUrl);
+      setUnsavedDownloadWarnedSlug(null);
       setMenus((prev) => [
         savedMenu,
         ...prev.filter((item) => item.slug !== savedMenu.slug),
@@ -503,25 +634,48 @@ export function MenuMaker({ initialMenus, initialOrigin }: MenuMakerProps) {
 
       let savedTplNote = "";
       if (saveAsTemplate) {
-        const label =
-          templateName.trim() || `${restaurantName.trim()} Style`;
-        const newTemplate: QrTemplate = {
-          id: `custom-${Date.now()}`,
-          name: label.slice(0, TEMPLATE_NAME_MAX_LENGTH),
-          description: `${qrDesign.frame === "none" ? "Frameless" : qrDesign.frame} · ${qrDesign.dotStyle}`,
-          design: normalizeQrDesign(qrDesign),
-        };
-        persistCustomTemplates([newTemplate, ...customTemplates].slice(0, 12));
+        const label = (templateName.trim() || `${restaurantName.trim()} Style`).slice(
+          0,
+          TEMPLATE_NAME_MAX_LENGTH
+        );
+        const description = `${qrDesign.frame === "none" ? "Frameless" : qrDesign.frame} · ${qrDesign.dotStyle}`;
+
+        if (storageMode === "mongodb") {
+          try {
+            const tplRes = await fetch("/api/templates", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ name: label, description, design: qrDesign }),
+            });
+            if (tplRes.ok) {
+              const tplData = await tplRes.json();
+              if (tplData.template) {
+                setCustomTemplates((prev) => [tplData.template as QrTemplate, ...prev]);
+                savedTplNote = ` Saved "${label}" to Templates.`;
+              }
+            }
+          } catch {
+            // Non-blocking template save failure
+          }
+        } else {
+          const newTemplate: QrTemplate = {
+            id: `custom-${Date.now()}`,
+            name: label,
+            description,
+            design: normalizeQrDesign(qrDesign),
+          };
+          persistLocalTemplates([newTemplate, ...customTemplates].slice(0, 12));
+          savedTplNote = ` Saved "${newTemplate.name}" to Templates.`;
+        }
         setSaveAsTemplate(false);
         setTemplateName("");
-        savedTplNote = ` Saved "${newTemplate.name}" to Templates.`;
       }
 
       setStatusMessage({
         type: "success",
         text: data.created
-          ? `Published permanent menu at /menu/${savedMenu.slug}.${savedTplNote}`
-          : `Updated /menu/${savedMenu.slug}. Existing printed QR codes stay valid.${savedTplNote}`,
+          ? `Published "${savedMenu.restaurantName}" at /menu/${savedMenu.slug}.${savedTplNote}`
+          : `Updated "${savedMenu.restaurantName}" (/menu/${savedMenu.slug}). Existing printed QR codes stay valid.${savedTplNote}`,
       });
     } catch {
       setStatusMessage({
@@ -549,8 +703,8 @@ export function MenuMaker({ initialMenus, initialOrigin }: MenuMakerProps) {
     }
   };
 
-  const handleDeleteMenu = async (targetSlug: string) => {
-    setDeletingSlug(targetSlug);
+  const handleArchiveMenu = async (targetSlug: string) => {
+    setBusySlug(targetSlug);
     try {
       const response = await fetch(
         `/api/menus/${encodeURIComponent(targetSlug)}`,
@@ -560,15 +714,99 @@ export function MenuMaker({ initialMenus, initialOrigin }: MenuMakerProps) {
         const data = await response.json().catch(() => ({}));
         setStatusMessage({
           type: "error",
-          text: data.error || "Could not delete menu.",
+          text: data.error || "Could not archive menu.",
+        });
+        return;
+      }
+      setMenus((prev) =>
+        prev.map((item) =>
+          item.slug === targetSlug
+            ? {
+                ...item,
+                status: "archived",
+                archivedAt: new Date().toISOString(),
+              }
+            : item
+        )
+      );
+      if (editingSlug === targetSlug) {
+        setEditingSlug(null);
+      }
+      setPendingActionSlug(null);
+      setStatusMessage({
+        type: "success",
+        text: `Archived /menu/${targetSlug}. You can restore it anytime from the Archived tab.`,
+      });
+    } catch {
+      setStatusMessage({
+        type: "error",
+        text: "Network error while archiving menu.",
+      });
+    } finally {
+      setBusySlug(null);
+    }
+  };
+
+  const handleRestoreMenu = async (targetSlug: string) => {
+    setBusySlug(targetSlug);
+    try {
+      const response = await fetch(
+        `/api/menus/${encodeURIComponent(targetSlug)}`,
+        {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "restore" }),
+        }
+      );
+      if (!response.ok) {
+        const data = await response.json().catch(() => ({}));
+        setStatusMessage({
+          type: "error",
+          text: data.error || "Could not restore menu.",
+        });
+        return;
+      }
+      setMenus((prev) =>
+        prev.map((item) =>
+          item.slug === targetSlug
+            ? { ...item, status: "active", archivedAt: null }
+            : item
+        )
+      );
+      setStatusMessage({
+        type: "success",
+        text: `Restored /menu/${targetSlug}. Its printed QR code is live again.`,
+      });
+    } catch {
+      setStatusMessage({
+        type: "error",
+        text: "Network error while restoring menu.",
+      });
+    } finally {
+      setBusySlug(null);
+    }
+  };
+
+  const handlePermanentDelete = async (targetSlug: string) => {
+    setBusySlug(targetSlug);
+    try {
+      const response = await fetch(
+        `/api/menus/${encodeURIComponent(targetSlug)}?permanent=true`,
+        { method: "DELETE" }
+      );
+      if (!response.ok) {
+        const data = await response.json().catch(() => ({}));
+        setStatusMessage({
+          type: "error",
+          text: data.error || "Could not permanently delete menu.",
         });
         return;
       }
       setMenus((prev) => prev.filter((item) => item.slug !== targetSlug));
-      setPendingDeleteSlug(null);
+      setPendingActionSlug(null);
       setStatusMessage({
         type: "success",
-        text: `Deleted /menu/${targetSlug}.`,
+        text: `Permanently deleted /menu/${targetSlug}.`,
       });
     } catch {
       setStatusMessage({
@@ -576,7 +814,17 @@ export function MenuMaker({ initialMenus, initialOrigin }: MenuMakerProps) {
         text: "Network error while deleting menu.",
       });
     } finally {
-      setDeletingSlug(null);
+      setBusySlug(null);
+    }
+  };
+
+  const handleLogout = async () => {
+    setIsLoggingOut(true);
+    try {
+      await fetch("/api/auth/logout", { method: "POST" });
+    } finally {
+      router.replace("/login");
+      router.refresh();
     }
   };
 
@@ -589,11 +837,23 @@ export function MenuMaker({ initialMenus, initialOrigin }: MenuMakerProps) {
     slug: effectiveSlug,
   });
 
+  const confirmDownloadAllowed = (): boolean => {
+    if (isSavedActive) return true;
+    if (unsavedDownloadWarnedSlug === effectiveSlug) {
+      setUnsavedDownloadWarnedSlug(null);
+      return true;
+    }
+    setUnsavedDownloadWarnedSlug(effectiveSlug);
+    return false;
+  };
+
   const handleDownloadSvg = () => {
+    if (!confirmDownloadAllowed()) return;
     downloadStyledQrSvg(getExportOptions());
   };
 
   const handleDownloadPng = async () => {
+    if (!confirmDownloadAllowed()) return;
     setIsExportingPng(true);
     try {
       await downloadStyledQrPng(getExportOptions());
@@ -626,7 +886,9 @@ export function MenuMaker({ initialMenus, initialOrigin }: MenuMakerProps) {
     qrDesign,
     copiedSlug,
     isExportingPng,
-    isExistingSlug,
+    isSavedActive,
+    unsavedDownloadWarning:
+      !isSavedActive && unsavedDownloadWarnedSlug === effectiveSlug,
     onCopyUrl: handleCopyUrl,
     onDownloadPng: handleDownloadPng,
     onDownloadSvg: handleDownloadSvg,
@@ -646,8 +908,12 @@ export function MenuMaker({ initialMenus, initialOrigin }: MenuMakerProps) {
         <div className="mx-auto flex max-w-7xl items-center justify-between gap-3 px-4 py-3 sm:px-6">
           <BrandMark />
 
-          <div className="flex items-center gap-2 sm:gap-3">
-            <span className="hidden items-center gap-1.5 rounded-full border border-border bg-canvas px-3 py-1 text-xs font-semibold text-ink-muted sm:inline-flex">
+          <div className="flex items-center gap-2 sm:gap-2.5">
+            <span className="hidden items-center gap-1.5 rounded-full border border-border bg-canvas px-2.5 py-1 text-[11px] font-semibold text-ink-muted md:inline-flex">
+              <Database className="h-3 w-3 text-accent" aria-hidden="true" />
+              {storageMode === "mongodb" ? "MongoDB Atlas" : "Local JSON"}
+            </span>
+            <span className="hidden items-center gap-1.5 rounded-full border border-border bg-canvas px-2.5 py-1 text-[11px] font-semibold text-ink-muted sm:inline-flex">
               <ShieldCheck
                 className="h-3.5 w-3.5 text-accent"
                 aria-hidden="true"
@@ -659,10 +925,22 @@ export function MenuMaker({ initialMenus, initialOrigin }: MenuMakerProps) {
               onClick={handleStartNew}
               className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-border-strong bg-surface px-3 py-1.5 text-xs font-semibold text-ink shadow-xs hover:border-accent/50 hover:bg-surface-muted hover:shadow-sm"
             >
-              <Plus className="h-4 w-4 text-accent" aria-hidden="true" />
+              <Plus className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
               <span className="hidden sm:inline">New Menu</span>
               <span className="sm:hidden">New</span>
             </button>
+            {authEnabled && (
+              <button
+                type="button"
+                onClick={handleLogout}
+                disabled={isLoggingOut}
+                aria-label="Sign out"
+                title="Sign out"
+                className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-border bg-surface text-ink-muted hover:border-red-200 hover:bg-red-50 hover:text-danger"
+              >
+                <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            )}
           </div>
         </div>
       </header>
@@ -683,9 +961,9 @@ export function MenuMaker({ initialMenus, initialOrigin }: MenuMakerProps) {
             Print your QR code once. Update your menu forever.
           </h1>
           <p className="mt-2.5 text-sm leading-relaxed text-ink-muted sm:mt-3 sm:text-base">
-            Point a permanent slug URL to your Google Drive PDF, style it on
-            your phone or desktop with frames, dots, gradients, and logos, and
-            update the PDF anytime without reprinting.
+            Give every restaurant its own permanent slug URL backed by Google
+            Drive PDFs. Customize frames, dots, gradients, and logos on phone or
+            desktop—each downloaded QR permanently opens that exact restaurant.
           </p>
         </section>
 
@@ -705,9 +983,13 @@ export function MenuMaker({ initialMenus, initialOrigin }: MenuMakerProps) {
                 <h2 id={headingId} className="text-lg font-bold text-ink">
                   1. Menu Content
                 </h2>
-                {isExistingSlug && (
+                {editingSlug ? (
                   <span className="inline-flex items-center gap-1 rounded-full bg-accent-soft px-2.5 py-0.5 text-xs font-semibold text-accent-hover">
-                    Editing existing slug
+                    Editing /menu/{editingSlug} (slug locked)
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-800">
+                    Creating new restaurant
                   </span>
                 )}
               </div>
@@ -738,7 +1020,7 @@ export function MenuMaker({ initialMenus, initialOrigin }: MenuMakerProps) {
                     aria-describedby={
                       errors.restaurantName ? `${nameId}-error` : undefined
                     }
-                    placeholder="e.g. Royal Spice"
+                    placeholder="e.g. Borcelle Restaurant"
                     className="field-input min-h-12 w-full rounded-xl border border-border-strong bg-surface px-3.5 py-2.5 text-ink placeholder:text-stone-400 transition focus:border-accent"
                   />
                   {errors.restaurantName && (
@@ -761,7 +1043,7 @@ export function MenuMaker({ initialMenus, initialOrigin }: MenuMakerProps) {
                         *
                       </span>
                     </label>
-                    {slugLocked && restaurantName.trim() && (
+                    {!editingSlug && slugLocked && restaurantName.trim() && (
                       <button
                         type="button"
                         onClick={() => {
@@ -775,7 +1057,11 @@ export function MenuMaker({ initialMenus, initialOrigin }: MenuMakerProps) {
                       </button>
                     )}
                   </div>
-                  <div className="flex min-h-12 w-full items-stretch overflow-hidden rounded-xl border border-border-strong bg-surface transition focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/20">
+                  <div
+                    className={`flex min-h-12 w-full items-stretch overflow-hidden rounded-xl border border-border-strong transition focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/20 ${
+                      editingSlug ? "bg-surface-muted/60" : "bg-surface"
+                    }`}
+                  >
                     <span className="inline-flex shrink-0 select-none items-center border-r border-border bg-surface-muted px-2.5 font-mono text-xs text-ink-muted">
                       /menu/
                     </span>
@@ -785,6 +1071,7 @@ export function MenuMaker({ initialMenus, initialOrigin }: MenuMakerProps) {
                       name="slug"
                       type="text"
                       required
+                      readOnly={Boolean(editingSlug)}
                       maxLength={SLUG_MAX_LENGTH}
                       value={slug}
                       onChange={(e) => handleSlugChange(e.target.value)}
@@ -796,8 +1083,10 @@ export function MenuMaker({ initialMenus, initialOrigin }: MenuMakerProps) {
                       aria-describedby={
                         errors.slug ? `${slugId}-error` : undefined
                       }
-                      placeholder="royal-spice"
-                      className="w-full min-w-0 bg-transparent px-3 py-2.5 font-mono text-sm text-ink placeholder:text-stone-400 focus:outline-none"
+                      placeholder="borcelle-restaurant"
+                      className={`w-full min-w-0 bg-transparent px-3 py-2.5 font-mono text-sm placeholder:text-stone-400 focus:outline-none ${
+                        editingSlug ? "cursor-not-allowed text-ink-muted" : "text-ink"
+                      }`}
                     />
                   </div>
                   {errors.slug && (
@@ -929,7 +1218,6 @@ export function MenuMaker({ initialMenus, initialOrigin }: MenuMakerProps) {
               />
             </div>
 
-            {/* Contrast Warning */}
             {hasLowContrast && (
               <StatusBanner tone="warning">
                 <p className="text-xs font-medium">
@@ -940,7 +1228,6 @@ export function MenuMaker({ initialMenus, initialOrigin }: MenuMakerProps) {
               </StatusBanner>
             )}
 
-            {/* Accessible Submission Live Region */}
             <div aria-live="polite">
               {statusMessage && (
                 <StatusBanner tone={statusMessage.type}>
@@ -964,7 +1251,7 @@ export function MenuMaker({ initialMenus, initialOrigin }: MenuMakerProps) {
                     />
                     Saving…
                   </>
-                ) : isExistingSlug ? (
+                ) : editingSlug ? (
                   <>
                     <RefreshCw className="h-4 w-4" aria-hidden="true" />
                     Update Menu
@@ -977,7 +1264,7 @@ export function MenuMaker({ initialMenus, initialOrigin }: MenuMakerProps) {
                 )}
               </button>
 
-              {isExistingSlug && (
+              {isSavedActive && (
                 <Link
                   href={`/menu/${effectiveSlug}`}
                   className="btn-fx inline-flex min-h-10 w-full items-center justify-center gap-1.5 rounded-xl border border-border-strong bg-surface px-4 py-2 text-xs font-semibold text-ink hover:border-accent/50 hover:bg-surface-muted hover:shadow-sm sm:w-auto sm:text-sm"
@@ -997,12 +1284,12 @@ export function MenuMaker({ initialMenus, initialOrigin }: MenuMakerProps) {
           </aside>
         </div>
 
-        {/* Saved Menus List */}
+        {/* Saved Menus List (Active & Archived tabs) */}
         <section
           aria-labelledby="saved-menus-heading"
           className="mt-10 rounded-2xl border border-border bg-surface p-4 shadow-[0_2px_16px_rgba(28,25,23,0.04)] sm:mt-12 sm:p-7"
         >
-          <div className="mb-5 flex flex-wrap items-center justify-between gap-2">
+          <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
             <div>
               <h2
                 id="saved-menus-heading"
@@ -1011,36 +1298,72 @@ export function MenuMaker({ initialMenus, initialOrigin }: MenuMakerProps) {
                 Saved Menus
               </h2>
               <p className="text-sm text-ink-muted">
-                All permanent slugs and their custom QR designs stored locally
-                in{" "}
-                <code className="rounded bg-surface-muted px-1.5 py-0.5 font-mono text-xs">
-                  data/menus.json
-                </code>
-                .
+                {storageMode === "mongodb"
+                  ? "Synced securely to MongoDB Atlas — archived menus can be restored anytime."
+                  : "Stored locally in data/menus.json — connect MONGODB_URI for Vercel production persistence."}
               </p>
             </div>
-            <span className="rounded-full bg-accent-soft px-3 py-1 text-xs font-bold text-accent-hover">
-              {menus.length} {menus.length === 1 ? "menu" : "menus"}
-            </span>
+
+            <div
+              role="tablist"
+              aria-label="Filter saved menus"
+              className="inline-flex rounded-xl border border-border bg-canvas p-1"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={listFilter === "active"}
+                onClick={() => {
+                  setListFilter("active");
+                  setPendingActionSlug(null);
+                }}
+                className={`rounded-lg px-3 py-1 text-xs font-bold ${
+                  listFilter === "active"
+                    ? "bg-surface text-accent shadow-xs"
+                    : "text-ink-muted hover:text-ink"
+                }`}
+              >
+                Active ({activeMenus.length})
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={listFilter === "archived"}
+                onClick={() => {
+                  setListFilter("archived");
+                  setPendingActionSlug(null);
+                }}
+                className={`rounded-lg px-3 py-1 text-xs font-bold ${
+                  listFilter === "archived"
+                    ? "bg-surface text-accent shadow-xs"
+                    : "text-ink-muted hover:text-ink"
+                }`}
+              >
+                Archived ({archivedMenus.length})
+              </button>
+            </div>
           </div>
 
-          {menus.length === 0 ? (
+          {visibleMenus.length === 0 ? (
             <div className="rounded-xl border border-dashed border-border-strong bg-canvas/50 px-6 py-10 text-center">
               <FileText
                 className="mx-auto mb-2 h-8 w-8 text-stone-400"
                 aria-hidden="true"
               />
               <p className="text-sm font-semibold text-ink">
-                No menus published yet
+                {listFilter === "active"
+                  ? "No menus published yet"
+                  : "No archived menus"}
               </p>
               <p className="mt-1 text-xs text-ink-muted">
-                Fill in the form above and tap Save &amp; Publish Menu to create
-                your first QR slug.
+                {listFilter === "active"
+                  ? "Fill in the form above and tap Save & Publish Menu to create your first QR slug."
+                  : "Menus you archive appear here and can be restored with one tap."}
               </p>
             </div>
           ) : (
             <ul className="divide-y divide-border">
-              {menus.map((menu) => (
+              {visibleMenus.map((menu) => (
                 <li
                   key={menu.slug}
                   className="flex flex-col gap-3 py-4 first:pt-0 last:pb-0 sm:flex-row sm:items-center sm:justify-between"
@@ -1060,77 +1383,128 @@ export function MenuMaker({ initialMenus, initialOrigin }: MenuMakerProps) {
                   </div>
 
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => handleLoadMenu(menu)}
-                      aria-label={`Edit ${menu.restaurantName}`}
-                      className="inline-flex min-h-8 items-center gap-1 rounded-lg border border-border-strong bg-surface px-2.5 py-1 text-xs font-semibold text-ink hover:border-accent/50 hover:bg-surface-muted hover:shadow-xs"
-                    >
-                      <Pencil className="h-3 w-3" aria-hidden="true" />
-                      Edit
-                    </button>
+                    {listFilter === "active" ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => handleLoadMenu(menu)}
+                          disabled={isLoadingEditSlug === menu.slug}
+                          aria-label={`Edit ${menu.restaurantName}`}
+                          className="inline-flex min-h-8 items-center gap-1 rounded-lg border border-border-strong bg-surface px-2.5 py-1 text-xs font-semibold text-ink hover:border-accent/50 hover:bg-surface-muted hover:shadow-xs"
+                        >
+                          {isLoadingEditSlug === menu.slug ? (
+                            <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                          ) : (
+                            <Pencil className="h-3 w-3" aria-hidden="true" />
+                          )}
+                          Edit
+                        </button>
 
-                    <button
-                      type="button"
-                      onClick={() => handleCopyUrl(menu.slug)}
-                      aria-label={`Copy URL for ${menu.restaurantName}`}
-                      className="inline-flex min-h-8 items-center gap-1 rounded-lg border border-border-strong bg-surface px-2.5 py-1 text-xs font-semibold text-ink hover:border-accent/50 hover:bg-surface-muted hover:shadow-xs"
-                    >
-                      {copiedSlug === menu.slug ? (
-                        <>
-                          <Check
-                            className="h-3 w-3 text-emerald-700"
+                        <button
+                          type="button"
+                          onClick={() => handleCopyUrl(menu.slug)}
+                          aria-label={`Copy URL for ${menu.restaurantName}`}
+                          className="inline-flex min-h-8 items-center gap-1 rounded-lg border border-border-strong bg-surface px-2.5 py-1 text-xs font-semibold text-ink hover:border-accent/50 hover:bg-surface-muted hover:shadow-xs"
+                        >
+                          {copiedSlug === menu.slug ? (
+                            <>
+                              <Check
+                                className="h-3 w-3 text-emerald-700"
+                                aria-hidden="true"
+                              />
+                              Copied
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="h-3 w-3" aria-hidden="true" />
+                              Copy URL
+                            </>
+                          )}
+                        </button>
+
+                        <Link
+                          href={`/menu/${menu.slug}`}
+                          aria-label={`Open ${menu.restaurantName} menu`}
+                          className="btn-fx inline-flex min-h-8 items-center gap-1 rounded-lg bg-ink px-2.5 py-1 text-xs font-semibold text-white hover:bg-stone-800 hover:shadow-sm"
+                        >
+                          View
+                          <ExternalLink
+                            className="h-3 w-3"
                             aria-hidden="true"
                           />
-                          Copied
-                        </>
-                      ) : (
-                        <>
-                          <Copy className="h-3 w-3" aria-hidden="true" />
-                          Copy URL
-                        </>
-                      )}
-                    </button>
+                        </Link>
 
-                    <Link
-                      href={`/menu/${menu.slug}`}
-                      aria-label={`Open ${menu.restaurantName} menu`}
-                      className="btn-fx inline-flex min-h-8 items-center gap-1 rounded-lg bg-ink px-2.5 py-1 text-xs font-semibold text-white hover:bg-stone-800 hover:shadow-sm"
-                    >
-                      View
-                      <ExternalLink
-                        className="h-3 w-3"
-                        aria-hidden="true"
-                      />
-                    </Link>
-
-                    {pendingDeleteSlug === menu.slug ? (
-                      <div className="inline-flex items-center gap-1">
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteMenu(menu.slug)}
-                          disabled={deletingSlug === menu.slug}
-                          className="inline-flex min-h-8 items-center gap-1 rounded-lg bg-danger px-2.5 py-1 text-xs font-semibold text-white hover:bg-red-800 hover:shadow-sm disabled:opacity-60"
-                        >
-                          {deletingSlug === menu.slug ? "…" : "Confirm"}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setPendingDeleteSlug(null)}
-                          className="inline-flex min-h-8 items-center rounded-lg border border-border-strong bg-surface px-2.5 py-1 text-xs font-semibold text-ink hover:bg-surface-muted"
-                        >
-                          Cancel
-                        </button>
-                      </div>
+                        {pendingActionSlug === menu.slug ? (
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => handleArchiveMenu(menu.slug)}
+                              disabled={busySlug === menu.slug}
+                              className="inline-flex min-h-8 items-center gap-1 rounded-lg bg-danger px-2.5 py-1 text-xs font-semibold text-white hover:bg-red-800 hover:shadow-sm disabled:opacity-60"
+                            >
+                              {busySlug === menu.slug ? "…" : "Archive"}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setPendingActionSlug(null)}
+                              className="inline-flex min-h-8 items-center rounded-lg border border-border-strong bg-surface px-2.5 py-1 text-xs font-semibold text-ink hover:bg-surface-muted"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setPendingActionSlug(menu.slug)}
+                            aria-label={`Archive ${menu.restaurantName}`}
+                            title="Archive menu (reversible)"
+                            className="inline-flex min-h-8 min-w-8 items-center justify-center rounded-lg border border-border bg-surface p-1.5 text-ink-muted hover:border-red-200 hover:bg-red-50 hover:text-danger hover:shadow-xs"
+                          >
+                            <Archive className="h-3.5 w-3.5" aria-hidden="true" />
+                          </button>
+                        )}
+                      </>
                     ) : (
-                      <button
-                        type="button"
-                        onClick={() => setPendingDeleteSlug(menu.slug)}
-                        aria-label={`Delete ${menu.restaurantName}`}
-                        className="inline-flex min-h-8 min-w-8 items-center justify-center rounded-lg border border-border bg-surface p-1.5 text-ink-muted hover:border-red-200 hover:bg-red-50 hover:text-danger hover:shadow-xs"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => handleRestoreMenu(menu.slug)}
+                          disabled={busySlug === menu.slug}
+                          className="inline-flex min-h-8 items-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-900 hover:bg-emerald-100 disabled:opacity-60"
+                        >
+                          <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                          Restore
+                        </button>
+
+                        {pendingActionSlug === menu.slug ? (
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => handlePermanentDelete(menu.slug)}
+                              disabled={busySlug === menu.slug}
+                              className="inline-flex min-h-8 items-center gap-1 rounded-lg bg-danger px-2.5 py-1 text-xs font-semibold text-white hover:bg-red-800 disabled:opacity-60"
+                            >
+                              {busySlug === menu.slug ? "…" : "Delete Forever"}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setPendingActionSlug(null)}
+                              className="inline-flex min-h-8 items-center rounded-lg border border-border-strong bg-surface px-2.5 py-1 text-xs font-semibold text-ink hover:bg-surface-muted"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setPendingActionSlug(menu.slug)}
+                            aria-label={`Permanently delete ${menu.restaurantName}`}
+                            className="inline-flex min-h-8 min-w-8 items-center justify-center rounded-lg border border-border bg-surface p-1.5 text-ink-muted hover:border-red-200 hover:bg-red-50 hover:text-danger"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                          </button>
+                        )}
+                      </>
                     )}
                   </div>
                 </li>
