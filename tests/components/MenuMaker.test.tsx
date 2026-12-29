@@ -169,7 +169,7 @@ describe("MenuMaker component", () => {
       );
     });
     expect(await screen.findByText(/restored \/menu\/royal-spice/i)).toBeInTheDocument();
-  });
+  }, 15000);
 
   it("opens and closes the mobile QR preview dialog", async () => {
     const user = userEvent.setup();

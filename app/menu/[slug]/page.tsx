@@ -25,9 +25,22 @@ export async function generateMetadata({
       };
     }
 
+    const versionTag = encodeURIComponent(
+      menu.updatedAt ? String(new Date(menu.updatedAt).getTime()) : "1"
+    );
+    const faviconHref =
+      menu.headerLogo && menu.headerLogo.startsWith("https://")
+        ? menu.headerLogo
+        : `/menu/${encodeURIComponent(menu.slug)}/favicon?v=${versionTag}`;
+
     return {
       title: `${menu.restaurantName} Menu`,
       description: `View the latest digital menu for ${menu.restaurantName}.`,
+      icons: {
+        icon: [{ url: faviconHref }],
+        shortcut: [{ url: faviconHref }],
+        apple: [{ url: faviconHref }],
+      },
     };
   } catch {
     return {

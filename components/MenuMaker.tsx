@@ -25,12 +25,21 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import { MenuLogoField } from "@/components/MenuLogoField";
 import { QrCard } from "@/components/QrCard";
 import { QrDesignStudio } from "@/components/QrDesignStudio";
 import { BrandMark } from "@/components/ui/BrandMark";
 import { FieldError } from "@/components/ui/FieldError";
+import { RestaurantAvatar } from "@/components/ui/RestaurantAvatar";
 import { StatusBanner } from "@/components/ui/StatusBanner";
 import { buildDriveViewUrl, extractDriveFileId } from "@/lib/drive";
+import {
+  DEFAULT_HEADER_ICON,
+  normalizeHeaderIcon,
+  normalizeHeaderLogo,
+  type MenuHeaderIconId,
+  validateHeaderLogoInput,
+} from "@/lib/header-logo";
 import type { MenuRecord } from "@/lib/menu-store";
 import {
   DEFAULT_QR_DESIGN,
@@ -65,7 +74,7 @@ interface MenuMakerProps {
 
 const CUSTOM_TEMPLATES_STORAGE_KEY = "menuslug_custom_templates_v1";
 
-type FieldKey = "restaurantName" | "slug" | "driveInput";
+type FieldKey = "restaurantName" | "slug" | "driveInput" | "headerLogo";
 type FieldErrors = Partial<Record<FieldKey, string>>;
 type ListFilter = "active" | "archived";
 
@@ -265,6 +274,12 @@ export function MenuMaker({
   const [subtitle, setSubtitle] = useState(
     activeInitial?.subtitle ?? DEFAULT_SUBTITLE
   );
+  const [headerIcon, setHeaderIcon] = useState<MenuHeaderIconId>(() =>
+    normalizeHeaderIcon(activeInitial?.headerIcon)
+  );
+  const [headerLogo, setHeaderLogo] = useState<string | null>(() =>
+    normalizeHeaderLogo(activeInitial?.headerLogo)
+  );
   const [qrDesign, setQrDesign] = useState<QrDesignConfig>(() =>
     normalizeQrDesign(activeInitial?.qrDesign, {
       qrColor: activeInitial?.qrColor,
@@ -432,6 +447,10 @@ export function MenuMaker({
   const validateSingleField = (key: FieldKey, value: string): string | null => {
     if (key === "restaurantName") return validateRestaurantName(value);
     if (key === "slug") return validateSlug(value);
+    if (key === "headerLogo") {
+      const checked = validateHeaderLogoInput(value);
+      return checked.ok ? null : checked.error;
+    }
     if (!value.trim()) return "Paste a Google Drive share URL or file ID.";
     if (!extractDriveFileId(value)) {
       return "Could not find a Drive file ID. Paste a /file/d/<ID>/view link or raw file ID.";
@@ -495,6 +514,8 @@ export function MenuMaker({
     setDriveInput("");
     setShowLabel(true);
     setSubtitle(DEFAULT_SUBTITLE);
+    setHeaderIcon(DEFAULT_HEADER_ICON);
+    setHeaderLogo(null);
     setQrDesign(normalizeQrDesign(DEFAULT_QR_DESIGN));
     setSaveAsTemplate(false);
     setTemplateName("");
@@ -508,8 +529,8 @@ export function MenuMaker({
     let hydratedMenu = menu;
     // Fetch full record (including custom logo binary) when list response omitted it
     if (
-      menu.hasCustomLogo &&
-      !menu.qrDesign?.customLogoDataUrl &&
+      ((menu.hasCustomLogo && !menu.qrDesign?.customLogoDataUrl) ||
+        (menu.hasHeaderLogo && !menu.headerLogo)) &&
       storageMode === "mongodb"
     ) {
       setIsLoadingEditSlug(menu.slug);
@@ -535,6 +556,8 @@ export function MenuMaker({
     );
     setShowLabel(hydratedMenu.showLabel);
     setSubtitle(hydratedMenu.subtitle);
+    setHeaderIcon(normalizeHeaderIcon(hydratedMenu.headerIcon));
+    setHeaderLogo(normalizeHeaderLogo(hydratedMenu.headerLogo));
     setQrDesign(
       normalizeQrDesign(hydratedMenu.qrDesign, {
         qrColor: hydratedMenu.qrColor,
@@ -558,10 +581,12 @@ export function MenuMaker({
     const nameErr = validateSingleField("restaurantName", restaurantName);
     const slugErr = validateSingleField("slug", slug);
     const driveErr = validateSingleField("driveInput", driveInput);
+    const headerLogoErr = validateSingleField("headerLogo", headerLogo ?? "");
 
     if (nameErr) nextErrors.restaurantName = nameErr;
     if (slugErr) nextErrors.slug = slugErr;
     if (driveErr) nextErrors.driveInput = driveErr;
+    if (headerLogoErr) nextErrors.headerLogo = headerLogoErr;
 
     setErrors(nextErrors);
 
@@ -575,6 +600,9 @@ export function MenuMaker({
     }
     if (driveErr) {
       driveInputRef.current?.focus();
+      return;
+    }
+    if (headerLogoErr) {
       return;
     }
 
@@ -598,6 +626,8 @@ export function MenuMaker({
           showLabel,
           subtitle: subtitle.trim(),
           qrDesign,
+          headerIcon,
+          headerLogo,
         }),
       });
 
@@ -610,7 +640,7 @@ export function MenuMaker({
       if (!response.ok) {
         if (
           data.field &&
-          ["restaurantName", "slug", "driveInput"].includes(data.field)
+          ["restaurantName", "slug", "driveInput", "headerLogo"].includes(data.field)
         ) {
           setErrors({ [data.field]: data.error });
           if (data.field === "slug") slugInputRef.current?.focus();
@@ -1168,6 +1198,30 @@ export function MenuMaker({
                 ) : null}
               </div>
 
+              {/* Optional Menu Favicon (Browser Tab & URL Bar Icon) */}
+              <MenuLogoField
+                restaurantName={restaurantName}
+                headerIcon={headerIcon}
+                headerLogo={headerLogo}
+                error={errors.headerLogo}
+                onIconChange={setHeaderIcon}
+                onLogoChange={(nextLogo) => {
+                  setHeaderLogo(nextLogo);
+                  clearFieldError("headerLogo");
+                }}
+                onErrorChange={(errMsg) => {
+                  setErrors((prev) => {
+                    if (!errMsg) {
+                      if (!prev.headerLogo) return prev;
+                      const next = { ...prev };
+                      delete next.headerLogo;
+                      return next;
+                    }
+                    return { ...prev, headerLogo: errMsg };
+                  });
+                }}
+              />
+
               {/* Card Header & Caption Toggle */}
               <div className="flex flex-col gap-2.5 border-t border-border pt-3.5 sm:flex-row sm:items-center sm:justify-between">
                 <label
@@ -1368,18 +1422,24 @@ export function MenuMaker({
                   key={menu.slug}
                   className="flex flex-col gap-3 py-4 first:pt-0 last:pb-0 sm:flex-row sm:items-center sm:justify-between"
                 >
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="truncate text-base font-bold text-ink">
-                        {menu.restaurantName}
-                      </span>
-                      <code className="rounded-md bg-accent-soft px-2 py-0.5 font-mono text-xs font-semibold text-accent-hover">
-                        /menu/{menu.slug}
-                      </code>
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    <RestaurantAvatar
+                      name={menu.restaurantName}
+                      size="sm"
+                    />
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+                        <span className="max-w-full truncate text-sm font-bold text-ink sm:text-base">
+                          {menu.restaurantName}
+                        </span>
+                        <code className="max-w-full truncate rounded-md bg-accent-soft px-2 py-0.5 font-mono text-[11px] font-semibold text-accent-hover sm:text-xs">
+                          /menu/{menu.slug}
+                        </code>
+                      </div>
+                      <p className="mt-0.5 truncate font-mono text-[11px] text-ink-muted sm:text-xs">
+                        Drive ID: {menu.driveFileId}
+                      </p>
                     </div>
-                    <p className="mt-1 truncate font-mono text-xs text-ink-muted">
-                      Drive ID: {menu.driveFileId}
-                    </p>
                   </div>
 
                   <div className="flex flex-wrap items-center gap-1.5">

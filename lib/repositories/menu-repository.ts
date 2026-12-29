@@ -11,6 +11,13 @@ import {
   isVercelRuntime,
 } from "../db/mongodb";
 import { buildDriveViewUrl } from "../drive";
+import {
+  DEFAULT_HEADER_ICON,
+  isHeaderLogoDataUrl,
+  normalizeHeaderIcon,
+  normalizeHeaderLogo,
+  type MenuHeaderIconId,
+} from "../header-logo";
 import { normalizeQrDesign, type QrDesignConfig } from "../qr-design";
 import {
   DEFAULT_QR_BG_COLOR,
@@ -36,7 +43,10 @@ export interface MenuRecord {
   showLabel: boolean;
   subtitle: string;
   qrDesign?: QrDesignConfig;
+  headerIcon?: MenuHeaderIconId;
+  headerLogo?: string | null;
   hasCustomLogo?: boolean;
+  hasHeaderLogo?: boolean;
   createdAt: string;
   updatedAt: string;
   archivedAt?: string | null;
@@ -47,11 +57,14 @@ export interface PublicMenuSummary {
   restaurantName: string;
   driveFileId: string;
   status: MenuStatus;
+  headerIcon: MenuHeaderIconId;
+  headerLogo: string | null;
+  updatedAt: string;
 }
 
 export type SaveMenuInput = Omit<
   MenuRecord,
-  "createdAt" | "updatedAt" | "archivedAt" | "status" | "hasCustomLogo"
+  "createdAt" | "updatedAt" | "archivedAt" | "status" | "hasCustomLogo" | "hasHeaderLogo"
 > & {
   status?: MenuStatus;
 };
@@ -71,6 +84,10 @@ interface MongoMenuDoc {
   qrDesign: QrDesignConfig;
   logoId: ObjectId | null;
   hasCustomLogo: boolean;
+  headerIcon?: MenuHeaderIconId;
+  headerLogoId?: ObjectId | null;
+  headerLogoUrl?: string | null;
+  hasHeaderLogo?: boolean;
   createdAt: Date;
   updatedAt: Date;
   archivedAt: Date | null;
@@ -163,7 +180,11 @@ export async function loadLogoDataUrl(
   return doc?.dataUrl ?? null;
 }
 
-function toMenuRecord(doc: MongoMenuDoc, resolvedLogoDataUrl: string | null): MenuRecord {
+function toMenuRecord(
+  doc: MongoMenuDoc,
+  resolvedLogoDataUrl: string | null,
+  resolvedHeaderLogo: string | null
+): MenuRecord {
   const normalizedDesign = normalizeQrDesign(
     {
       ...doc.qrDesign,
@@ -184,7 +205,10 @@ function toMenuRecord(doc: MongoMenuDoc, resolvedLogoDataUrl: string | null): Me
     showLabel: Boolean(doc.showLabel),
     subtitle: doc.subtitle ?? DEFAULT_SUBTITLE,
     qrDesign: normalizedDesign,
+    headerIcon: normalizeHeaderIcon(doc.headerIcon),
+    headerLogo: resolvedHeaderLogo,
     hasCustomLogo: Boolean(doc.hasCustomLogo || doc.logoId),
+    hasHeaderLogo: Boolean(doc.hasHeaderLogo || doc.headerLogoId || doc.headerLogoUrl),
     createdAt: doc.createdAt.toISOString(),
     updatedAt: doc.updatedAt.toISOString(),
     archivedAt: doc.archivedAt ? doc.archivedAt.toISOString() : null,
@@ -202,6 +226,8 @@ function sanitizeSaveFields(input: SaveMenuInput) {
     qrBgColor: input.qrBgColor,
   });
   const driveFileId = input.driveFileId.trim();
+  const headerIcon = normalizeHeaderIcon(input.headerIcon);
+  const headerLogo = normalizeHeaderLogo(input.headerLogo);
 
   return {
     slug: normalizedSlug,
@@ -214,6 +240,34 @@ function sanitizeSaveFields(input: SaveMenuInput) {
     showLabel: Boolean(input.showLabel),
     subtitle: input.subtitle.trim(),
     qrDesign: normalizedDesign,
+    headerIcon,
+    headerLogo,
+  };
+}
+
+async function resolveHeaderLogoStorage(
+  db: Db,
+  headerLogo: string | null
+): Promise<{
+  headerLogoId: ObjectId | null;
+  headerLogoUrl: string | null;
+  hasHeaderLogo: boolean;
+}> {
+  if (!headerLogo) {
+    return { headerLogoId: null, headerLogoUrl: null, hasHeaderLogo: false };
+  }
+  if (isHeaderLogoDataUrl(headerLogo)) {
+    const headerLogoId = await upsertDedupedLogo(db, headerLogo);
+    return {
+      headerLogoId,
+      headerLogoUrl: null,
+      hasHeaderLogo: Boolean(headerLogoId),
+    };
+  }
+  return {
+    headerLogoId: null,
+    headerLogoUrl: headerLogo,
+    hasHeaderLogo: true,
   };
 }
 
@@ -243,7 +297,10 @@ const DEFAULT_SEED_MENUS: MenuRecord[] = [
       qrColor: DEFAULT_QR_COLOR,
       qrBgColor: DEFAULT_QR_BG_COLOR,
     }),
+    headerIcon: DEFAULT_HEADER_ICON,
+    headerLogo: null,
     hasCustomLogo: false,
+    hasHeaderLogo: false,
     createdAt: "2026-01-01T00:00:00.000Z",
     updatedAt: "2026-01-01T00:00:00.000Z",
     archivedAt: null,
@@ -268,12 +325,30 @@ async function writeFileAtomically(filePath: string, menus: MenuRecord[]): Promi
   await fs.rename(tmpPath, filePath);
 }
 
+const initPromises = new Map<string, Promise<void>>();
+
 async function ensureStoreFile(filePath: string): Promise<void> {
   try {
     await fs.access(filePath);
+    return;
   } catch {
-    await writeFileAtomically(filePath, DEFAULT_SEED_MENUS);
+    // Coalesce concurrent cold-start seeds (e.g. generateMetadata + Page running in parallel)
   }
+
+  let pending = initPromises.get(filePath);
+  if (!pending) {
+    pending = (async () => {
+      try {
+        await fs.access(filePath);
+      } catch {
+        await writeFileAtomically(filePath, DEFAULT_SEED_MENUS);
+      }
+    })().finally(() => {
+      initPromises.delete(filePath);
+    });
+    initPromises.set(filePath, pending);
+  }
+  await pending;
 }
 
 function hydrateJsonRecord(item: MenuRecord): MenuRecord {
@@ -293,7 +368,10 @@ function hydrateJsonRecord(item: MenuRecord): MenuRecord {
     showLabel: Boolean(item.showLabel),
     subtitle: typeof item.subtitle === "string" ? item.subtitle : DEFAULT_SUBTITLE,
     qrDesign: design,
+    headerIcon: normalizeHeaderIcon(item.headerIcon),
+    headerLogo: normalizeHeaderLogo(item.headerLogo),
     hasCustomLogo: Boolean(design.customLogoDataUrl),
+    hasHeaderLogo: Boolean(normalizeHeaderLogo(item.headerLogo)),
     createdAt: item.createdAt,
     updatedAt: item.updatedAt,
     archivedAt: item.archivedAt ?? null,
@@ -327,7 +405,9 @@ export async function listMenus(options?: {
       .sort({ updatedAt: -1 })
       .toArray();
     // Omit binary logo data in list responses for fast payloads on Atlas M0
-    return docs.map((doc) => toMenuRecord(doc, null));
+    return docs.map((doc) =>
+      toMenuRecord(doc, null, normalizeHeaderLogo(doc.headerLogoUrl))
+    );
   }
 
   const menus = await readJsonMenus();
@@ -352,7 +432,10 @@ export async function getMenuBySlug(
     const doc = await db.collection<MongoMenuDoc>("menus").findOne(filter);
     if (!doc) return null;
     const logoDataUrl = await loadLogoDataUrl(db, doc.logoId);
-    return toMenuRecord(doc, logoDataUrl);
+    const resolvedHeaderLogo = doc.headerLogoUrl
+      ? normalizeHeaderLogo(doc.headerLogoUrl)
+      : await loadLogoDataUrl(db, doc.headerLogoId);
+    return toMenuRecord(doc, logoDataUrl, resolvedHeaderLogo);
   }
 
   const menus = await readJsonMenus();
@@ -376,14 +459,31 @@ export async function getPublicMenuBySlug(
     const db = await getMongoDb();
     const doc = await db.collection<MongoMenuDoc>("menus").findOne(
       { slug: normalized, status: "active" },
-      { projection: { slug: 1, restaurantName: 1, driveFileId: 1, status: 1 } }
+      {
+        projection: {
+          slug: 1,
+          restaurantName: 1,
+          driveFileId: 1,
+          status: 1,
+          headerIcon: 1,
+          headerLogoId: 1,
+          headerLogoUrl: 1,
+          updatedAt: 1,
+        },
+      }
     );
     if (!doc) return null;
+    const headerLogo = doc.headerLogoUrl
+      ? normalizeHeaderLogo(doc.headerLogoUrl)
+      : await loadLogoDataUrl(db, doc.headerLogoId);
     return {
       slug: doc.slug,
       restaurantName: doc.restaurantName,
       driveFileId: doc.driveFileId,
       status: doc.status,
+      headerIcon: normalizeHeaderIcon(doc.headerIcon),
+      headerLogo,
+      updatedAt: doc.updatedAt instanceof Date ? doc.updatedAt.toISOString() : String(doc.updatedAt ?? ""),
     };
   }
 
@@ -395,6 +495,9 @@ export async function getPublicMenuBySlug(
     restaurantName: match.restaurantName,
     driveFileId: match.driveFileId,
     status: match.status,
+    headerIcon: normalizeHeaderIcon(match.headerIcon),
+    headerLogo: normalizeHeaderLogo(match.headerLogo),
+    updatedAt: match.updatedAt,
   };
 }
 
@@ -408,6 +511,7 @@ export async function createMenu(input: SaveMenuInput): Promise<MenuRecord> {
   if (getStorageMode() === "mongodb") {
     const db = await getMongoDb();
     const logoId = await upsertDedupedLogo(db, fields.qrDesign.customLogoDataUrl);
+    const headerLogoMeta = await resolveHeaderLogoStorage(db, fields.headerLogo);
     const now = new Date();
     const storedDesign: QrDesignConfig = {
       ...fields.qrDesign,
@@ -429,6 +533,8 @@ export async function createMenu(input: SaveMenuInput): Promise<MenuRecord> {
         qrDesign: storedDesign,
         logoId,
         hasCustomLogo: Boolean(logoId),
+        headerIcon: fields.headerIcon,
+        ...headerLogoMeta,
         createdAt: now,
         updatedAt: now,
         archivedAt: null,
@@ -455,11 +561,14 @@ export async function createMenu(input: SaveMenuInput): Promise<MenuRecord> {
         qrDesign: storedDesign,
         logoId,
         hasCustomLogo: Boolean(logoId),
+        headerIcon: fields.headerIcon,
+        ...headerLogoMeta,
         createdAt: now,
         updatedAt: now,
         archivedAt: null,
       },
-      fields.qrDesign.customLogoDataUrl
+      fields.qrDesign.customLogoDataUrl,
+      fields.headerLogo
     );
   }
 
@@ -474,6 +583,7 @@ export async function createMenu(input: SaveMenuInput): Promise<MenuRecord> {
       ...fields,
       status: "active",
       hasCustomLogo: Boolean(fields.qrDesign.customLogoDataUrl),
+      hasHeaderLogo: Boolean(fields.headerLogo),
       createdAt: now,
       updatedAt: now,
       archivedAt: null,
@@ -499,6 +609,7 @@ export async function updateMenu(
   if (getStorageMode() === "mongodb") {
     const db = await getMongoDb();
     const logoId = await upsertDedupedLogo(db, fields.qrDesign.customLogoDataUrl);
+    const headerLogoMeta = await resolveHeaderLogoStorage(db, fields.headerLogo);
     const now = new Date();
     const storedDesign: QrDesignConfig = {
       ...fields.qrDesign,
@@ -520,6 +631,8 @@ export async function updateMenu(
           qrDesign: storedDesign,
           logoId,
           hasCustomLogo: Boolean(logoId),
+          headerIcon: fields.headerIcon,
+          ...headerLogoMeta,
           updatedAt: now,
         },
       },
@@ -527,7 +640,7 @@ export async function updateMenu(
     );
 
     if (!result) return null;
-    return toMenuRecord(result, fields.qrDesign.customLogoDataUrl);
+    return toMenuRecord(result, fields.qrDesign.customLogoDataUrl, fields.headerLogo);
   }
 
   return runSerialized(async () => {
@@ -540,6 +653,7 @@ export async function updateMenu(
       ...fields,
       status: menus[idx].status,
       hasCustomLogo: Boolean(fields.qrDesign.customLogoDataUrl),
+      hasHeaderLogo: Boolean(fields.headerLogo),
       createdAt: menus[idx].createdAt,
       updatedAt: new Date().toISOString(),
       archivedAt: menus[idx].archivedAt ?? null,
@@ -582,6 +696,7 @@ export async function saveMenu(
         ...fields,
         status: menus[idx].status,
         hasCustomLogo: Boolean(fields.qrDesign.customLogoDataUrl),
+        hasHeaderLogo: Boolean(fields.headerLogo),
         createdAt: menus[idx].createdAt,
         updatedAt: now,
         archivedAt: menus[idx].archivedAt ?? null,
@@ -595,6 +710,7 @@ export async function saveMenu(
       ...fields,
       status: "active",
       hasCustomLogo: Boolean(fields.qrDesign.customLogoDataUrl),
+      hasHeaderLogo: Boolean(fields.headerLogo),
       createdAt: now,
       updatedAt: now,
       archivedAt: null,

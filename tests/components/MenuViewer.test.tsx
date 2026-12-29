@@ -1,12 +1,38 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { MenuViewer } from "@/components/MenuViewer";
+
+const backMock = vi.fn();
+const pushMock = vi.fn();
+const refreshMock = vi.fn();
+
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({
+    back: backMock,
+    push: pushMock,
+    refresh: refreshMock,
+  }),
+}));
 
 const SAMPLE_ID = "1EBdXDuZ44u5zLHbxQu4LHEhDwUOlIhJJ";
 
 describe("MenuViewer component", () => {
-  it("renders restaurant header, Refresh button, Open PDF link, and accessible iframe", () => {
+  beforeEach(() => {
+    backMock.mockClear();
+    pushMock.mockClear();
+    refreshMock.mockClear();
+    Object.defineProperty(document, "referrer", {
+      value: "",
+      configurable: true,
+    });
+    Object.defineProperty(window.history, "length", {
+      value: 1,
+      configurable: true,
+    });
+  });
+
+  it("renders back button, restaurant header, Refresh button, Open PDF link, and accessible iframe", () => {
     render(
       <MenuViewer
         restaurantName="Royal Spice"
@@ -16,6 +42,7 @@ describe("MenuViewer component", () => {
       />
     );
 
+    expect(screen.getByRole("button", { name: /go back/i })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Royal Spice" })).toBeInTheDocument();
     expect(screen.getByText("/menu/royal-spice")).toBeInTheDocument();
 
@@ -34,7 +61,55 @@ describe("MenuViewer component", () => {
     expect(iframe).not.toHaveAttribute("scrolling", "no");
   });
 
-  it("refreshes the iframe src with a cache-busting timestamp param", async () => {
+  it("falls back to / on deep-link back click and calls router.back() for same-origin history", async () => {
+    const user = userEvent.setup();
+    render(
+      <MenuViewer
+        restaurantName="Royal Spice"
+        slug="royal-spice"
+        driveFileId={SAMPLE_ID}
+        driveAccess={{ state: "accessible" }}
+      />
+    );
+
+    await user.click(screen.getByRole("button", { name: /go back/i }));
+    expect(pushMock).toHaveBeenCalledWith("/");
+    expect(backMock).not.toHaveBeenCalled();
+
+    Object.defineProperty(document, "referrer", {
+      value: `${window.location.origin}/`,
+      configurable: true,
+    });
+    Object.defineProperty(window.history, "length", {
+      value: 3,
+      configurable: true,
+    });
+    await user.click(screen.getByRole("button", { name: /go back/i }));
+    expect(backMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("renders optional header logo and falls back cleanly on broken image URL", () => {
+    const { container } = render(
+      <MenuViewer
+        restaurantName="Food Plaza With An Extraordinarily Long Restaurant Title"
+        slug="food-plaza-extra-long-slug-example"
+        driveFileId={SAMPLE_ID}
+        driveAccess={{ state: "accessible" }}
+        headerIcon="coffee"
+        headerLogo="https://example.com/broken.png"
+      />
+    );
+
+    const logo = screen.getByRole("img", { name: /logo/i });
+    fireEvent.error(logo);
+    expect(screen.queryByRole("img", { name: /logo/i })).not.toBeInTheDocument();
+    expect(container.querySelector("header svg")).toBeInTheDocument();
+
+    const heading = screen.getByRole("heading");
+    expect(heading.className).toContain("truncate");
+  });
+
+  it("refreshes both iframe src cache-buster and server route data", async () => {
     const user = userEvent.setup();
     render(
       <MenuViewer
@@ -48,6 +123,7 @@ describe("MenuViewer component", () => {
     await user.click(screen.getByRole("button", { name: /refresh menu pdf/i }));
     const iframe = screen.getByTitle("Royal Spice Menu PDF");
     expect(iframe.getAttribute("src")).toMatch(/\?v=\d+$/);
+    expect(refreshMock).toHaveBeenCalledTimes(1);
   });
 
   it("toggles troubleshooting help panel via aria-expanded", async () => {

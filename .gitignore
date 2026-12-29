@@ -9,3 +9,6 @@ npm-debug.log*
 *.tsbuildinfo
 next-env.d.ts
 data/*.tmp
+.e2e-menus.json
+test-results/
+playwright-report/

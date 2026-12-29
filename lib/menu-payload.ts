@@ -1,4 +1,8 @@
 import { buildDriveViewUrl, extractDriveFileId } from "./drive";
+import {
+  normalizeHeaderIcon,
+  validateHeaderLogoInput,
+} from "./header-logo";
 import type { SaveMenuInput } from "./menu-store";
 import { normalizeQrDesign } from "./qr-design";
 import {
@@ -62,6 +66,11 @@ export function parseMenuPayload(
       ? body.subtitle.trim().slice(0, SUBTITLE_MAX_LENGTH)
       : DEFAULT_SUBTITLE;
   const qrDesign = normalizeQrDesign(body.qrDesign, { qrColor, qrBgColor });
+  const headerIcon = normalizeHeaderIcon(body.headerIcon);
+  const headerLogoCheck = validateHeaderLogoInput(body.headerLogo);
+  if (!headerLogoCheck.ok) {
+    return { ok: false, error: headerLogoCheck.error, field: "headerLogo" };
+  }
 
   return {
     ok: true,
@@ -76,6 +85,8 @@ export function parseMenuPayload(
       showLabel,
       subtitle,
       qrDesign,
+      headerIcon,
+      headerLogo: headerLogoCheck.value,
     },
   };
 }
