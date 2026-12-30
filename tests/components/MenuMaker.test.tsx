@@ -201,4 +201,44 @@ describe("MenuMaker component", () => {
     expect(screen.getAllByText(/white quiet zone/i).length).toBeGreaterThanOrEqual(1);
     expect(screen.getAllByText(/matte/i).length).toBeGreaterThanOrEqual(1);
   });
+
+  it("warns when a Google Drive file ID is shared by multiple active menus", async () => {
+    const user = userEvent.setup();
+    const OTHER_ID = "1VUMOxCgHN_s9d0_a5XApwItZ6KkHhyeb";
+    const sharedMenus: MenuRecord[] = [
+      ...INITIAL_MENUS,
+      {
+        ...INITIAL_MENUS[0],
+        slug: "food-plaza",
+        restaurantName: "Food Plaza",
+      },
+    ];
+
+    render(
+      <MenuMaker
+        initialMenus={sharedMenus}
+        initialOrigin="http://localhost:3000"
+      />
+    );
+
+    // Form warns because editing royal-spice shares SAMPLE_ID with food-plaza
+    expect(screen.getByText(/shared google drive pdf/i)).toBeInTheDocument();
+    // Saved Menus marks both active rows
+    expect(screen.getAllByText(/shared pdf/i)).toHaveLength(2);
+
+    // Switching to a separate Drive file ID clears the form warning immediately
+    const driveField = screen.getByLabelText(/google drive share url or file id/i);
+    fireEvent.change(driveField, {
+      target: { value: `https://drive.google.com/file/d/${OTHER_ID}/view` },
+    });
+    expect(screen.queryByText(/shared google drive pdf/i)).not.toBeInTheDocument();
+
+    // New menu with the same shared Drive file ID triggers the warning again
+    await user.click(screen.getByRole("button", { name: /new/i }));
+    fireEvent.change(
+      screen.getByLabelText(/google drive share url or file id/i),
+      { target: { value: SAMPLE_ID } }
+    );
+    expect(screen.getByText(/shared google drive pdf/i)).toBeInTheDocument();
+  });
 });

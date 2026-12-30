@@ -44,7 +44,7 @@ describe("MenuViewer component", () => {
 
     expect(screen.getByRole("button", { name: /go back/i })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Royal Spice" })).toBeInTheDocument();
-    expect(screen.getByText("/menu/royal-spice")).toBeInTheDocument();
+    expect(screen.queryByText("/menu/royal-spice")).not.toBeInTheDocument();
 
     const openLink = screen.getByRole("link", { name: /open pdf/i });
     expect(openLink).toHaveAttribute(

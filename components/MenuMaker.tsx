@@ -444,6 +444,25 @@ export function MenuMaker({
   );
   const visibleMenus = listFilter === "active" ? activeMenus : archivedMenus;
 
+  const driveIdUsageMap = useMemo(() => {
+    const map = new Map<string, MenuRecord[]>();
+    for (const item of activeMenus) {
+      const existing = map.get(item.driveFileId);
+      if (existing) {
+        existing.push(item);
+      } else {
+        map.set(item.driveFileId, [item]);
+      }
+    }
+    return map;
+  }, [activeMenus]);
+
+  const sharedDriveMenus = useMemo(() => {
+    if (!extractedFileId) return [];
+    const linked = driveIdUsageMap.get(extractedFileId) ?? [];
+    return linked.filter((item) => item.slug !== editingSlug);
+  }, [driveIdUsageMap, extractedFileId, editingSlug]);
+
   const validateSingleField = (key: FieldKey, value: string): string | null => {
     if (key === "restaurantName") return validateRestaurantName(value);
     if (key === "slug") return validateSlug(value);
@@ -1187,14 +1206,37 @@ export function MenuMaker({
                     message={errors.driveInput}
                   />
                 ) : extractedFileId ? (
-                  <StatusBanner tone="success" role="status" className="mt-1 py-2">
-                    <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                      <span className="font-semibold">File ID extracted:</span>
-                      <code className="break-all font-mono text-[11px] font-medium">
-                        {extractedFileId}
-                      </code>
-                    </div>
-                  </StatusBanner>
+                  <div className="mt-1 flex flex-col gap-2">
+                    <StatusBanner tone="success" role="status" className="py-2">
+                      <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                        <span className="font-semibold">File ID extracted:</span>
+                        <code className="break-all font-mono text-[11px] font-medium">
+                          {extractedFileId}
+                        </code>
+                      </div>
+                    </StatusBanner>
+                    {sharedDriveMenus.length > 0 && (
+                      <StatusBanner tone="warning" role="alert" className="py-2.5">
+                        <p className="text-xs leading-relaxed">
+                          <strong>Shared Google Drive PDF:</strong> This File ID is
+                          already linked to{" "}
+                          {sharedDriveMenus.map((m, idx) => (
+                            <span key={m.slug}>
+                              {idx > 0 ? ", " : ""}
+                              <strong>{m.restaurantName}</strong> (
+                              <code className="font-mono text-[11px]">
+                                /menu/{m.slug}
+                              </code>
+                              )
+                            </span>
+                          ))}
+                          . Updating it via <strong>Manage versions</strong> will
+                          update all linked menus together. Upload a separate copy
+                          in Google Drive if each menu should update independently.
+                        </p>
+                      </StatusBanner>
+                    )}
+                  </div>
                 ) : null}
               </div>
 
@@ -1417,7 +1459,14 @@ export function MenuMaker({
             </div>
           ) : (
             <ul className="divide-y divide-border">
-              {visibleMenus.map((menu) => (
+              {visibleMenus.map((menu) => {
+                const sharedWith =
+                  listFilter === "active"
+                    ? (driveIdUsageMap.get(menu.driveFileId) ?? []).filter(
+                        (item) => item.slug !== menu.slug
+                      )
+                    : [];
+                return (
                 <li
                   key={menu.slug}
                   className="flex flex-col gap-3 py-4 first:pt-0 last:pb-0 sm:flex-row sm:items-center sm:justify-between"
@@ -1435,6 +1484,14 @@ export function MenuMaker({
                         <code className="max-w-full truncate rounded-md bg-accent-soft px-2 py-0.5 font-mono text-[11px] font-semibold text-accent-hover sm:text-xs">
                           /menu/{menu.slug}
                         </code>
+                        {sharedWith.length > 0 && (
+                          <span
+                            title={`Shares Drive PDF with ${sharedWith.map((m) => `/menu/${m.slug}`).join(", ")}`}
+                            className="inline-flex shrink-0 items-center rounded-md border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900"
+                          >
+                            Shared PDF
+                          </span>
+                        )}
                       </div>
                       <p className="mt-0.5 truncate font-mono text-[11px] text-ink-muted sm:text-xs">
                         Drive ID: {menu.driveFileId}
@@ -1568,7 +1625,8 @@ export function MenuMaker({
                     )}
                   </div>
                 </li>
-              ))}
+                );
+              })}
             </ul>
           )}
         </section>
