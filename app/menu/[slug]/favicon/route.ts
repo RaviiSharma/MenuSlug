@@ -32,7 +32,7 @@ export async function GET(_request: Request, context: RouteContext) {
         headers: {
           "Content-Type": mimeType,
           "Content-Length": String(buffer.length),
-          "Cache-Control": "no-store, must-revalidate",
+          "Cache-Control": "public, max-age=3600, s-maxage=86400, stale-while-revalidate=86400",
           "X-Content-Type-Options": "nosniff",
         },
       });
@@ -44,7 +44,7 @@ export async function GET(_request: Request, context: RouteContext) {
     return NextResponse.redirect(menu.headerLogo, {
       status: 302,
       headers: {
-        "Cache-Control": "no-store, must-revalidate",
+        "Cache-Control": "public, max-age=3600, s-maxage=86400, stale-while-revalidate=86400",
       },
     });
   }
@@ -55,7 +55,7 @@ export async function GET(_request: Request, context: RouteContext) {
     status: 200,
     headers: {
       "Content-Type": "image/svg+xml; charset=utf-8",
-      "Cache-Control": "no-store, must-revalidate",
+      "Cache-Control": "public, max-age=3600, s-maxage=86400, stale-while-revalidate=86400",
       "X-Content-Type-Options": "nosniff",
     },
   });

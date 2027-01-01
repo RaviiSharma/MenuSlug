@@ -111,4 +111,37 @@ describe("menu-store persistence", () => {
     expect(await getMenuBySlug("../secret")).toBeNull();
     expect(await deleteMenuBySlug("api")).toBe(false);
   });
+
+  it("allows reads and blocks direct writes on Vercel in Zero-DB static mode", async () => {
+    const prevVercel = process.env.VERCEL;
+    const prevMongo = process.env.MONGODB_URI;
+    process.env.VERCEL = "1";
+    delete process.env.MONGODB_URI;
+
+    try {
+      const menus = await listMenus();
+      expect(menus.length).toBe(1);
+      expect(menus[0]?.slug).toBe("royal-spice");
+
+      await expect(
+        saveMenu({
+          slug: "blocked-on-vercel",
+          restaurantName: "Blocked",
+          driveFileId: SAMPLE_ID,
+          driveUrl: "",
+          qrColor: "#1c1917",
+          qrBgColor: "#ffffff",
+          qrSize: 240,
+          showLabel: true,
+          subtitle: "Menu",
+          qrDesign: DEFAULT_QR_DESIGN,
+        })
+      ).rejects.toThrow(/Zero-DB static mode/i);
+    } finally {
+      if (prevVercel === undefined) delete process.env.VERCEL;
+      else process.env.VERCEL = prevVercel;
+      if (prevMongo === undefined) delete process.env.MONGODB_URI;
+      else process.env.MONGODB_URI = prevMongo;
+    }
+  });
 });

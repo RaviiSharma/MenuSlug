@@ -1,18 +1,18 @@
 [
   {
-    "slug": "bistro-2",
-    "restaurantName": "Bistro 2",
-    "driveFileId": "1EBdXDuZ44u5zLHbxQu4LHEhDwUOlIhJJ",
-    "driveUrl": "https://drive.google.com/file/d/1EBdXDuZ44u5zLHbxQu4LHEhDwUOlIhJJ/view",
+    "slug": "food-plaza",
+    "restaurantName": "Food Plaza",
+    "driveFileId": "1kwNTUP63AO8IuqwNPyFEKjeFfp1DH9ue",
+    "driveUrl": "https://drive.google.com/file/d/1kwNTUP63AO8IuqwNPyFEKjeFfp1DH9ue/view",
     "qrColor": "#1c1917",
     "qrBgColor": "#ffffff",
     "qrSize": 240,
     "showLabel": true,
-    "subtitle": "Menu",
+    "subtitle": "Scan to view our latest menu",
     "qrDesign": {
-      "frame": "classic-card",
+      "frame": "chef-hat",
       "frameColor": "#1c1917",
-      "frameText": "Scan for menu",
+      "frameText": "Scan for menu!",
       "dotStyle": "rounded",
       "dotColor": {
         "color": "#1c1917",
@@ -61,78 +61,13 @@
       "logoPreset": "none",
       "customLogoDataUrl": null
     },
+    "headerIcon": "utensils",
+    "headerLogo": null,
     "status": "active",
     "hasCustomLogo": false,
-    "createdAt": "2026-12-29T11:04:20.586Z",
-    "updatedAt": "2026-12-29T11:04:20.586Z",
-    "archivedAt": null
-  },
-  {
-    "slug": "royal-spice",
-    "restaurantName": "Royal Spice",
-    "driveFileId": "1EBdXDuZ44u5zLHbxQu4LHEhDwUOlIhJJ",
-    "driveUrl": "https://drive.google.com/file/d/1EBdXDuZ44u5zLHbxQu4LHEhDwUOlIhJJ/view",
-    "status": "active",
-    "qrColor": "#1c1917",
-    "qrBgColor": "#ffffff",
-    "qrSize": 240,
-    "showLabel": true,
-    "subtitle": "Scan to view our latest menu",
-    "qrDesign": {
-      "frame": "classic-card",
-      "frameColor": "#1c1917",
-      "frameText": "Scan for menu",
-      "dotStyle": "rounded",
-      "dotColor": {
-        "color": "#1c1917",
-        "gradient": {
-          "enabled": false,
-          "type": "linear",
-          "startColor": "#1c1917",
-          "endColor": "#b45309",
-          "rotation": 45
-        }
-      },
-      "bgColor": {
-        "color": "#ffffff",
-        "gradient": {
-          "enabled": false,
-          "type": "linear",
-          "startColor": "#ffffff",
-          "endColor": "#fef3c7",
-          "rotation": 135
-        }
-      },
-      "transparentBackground": false,
-      "cornerBorderStyle": "rounded",
-      "cornerCenterStyle": "rounded",
-      "cornerBorderColor": {
-        "color": "#1c1917",
-        "gradient": {
-          "enabled": false,
-          "type": "linear",
-          "startColor": "#1c1917",
-          "endColor": "#9a3412",
-          "rotation": 45
-        }
-      },
-      "cornerCenterColor": {
-        "color": "#1c1917",
-        "gradient": {
-          "enabled": false,
-          "type": "linear",
-          "startColor": "#1c1917",
-          "endColor": "#d97706",
-          "rotation": 45
-        }
-      },
-      "eccLevel": "Q",
-      "logoPreset": "none",
-      "customLogoDataUrl": null
-    },
-    "hasCustomLogo": false,
-    "createdAt": "2026-01-01T00:00:00.000Z",
-    "updatedAt": "2026-12-29T10:18:44.418Z",
+    "hasHeaderLogo": false,
+    "createdAt": "2027-01-01T15:58:10.747Z",
+    "updatedAt": "2027-01-01T15:58:19.107Z",
     "archivedAt": null
   }
 ]

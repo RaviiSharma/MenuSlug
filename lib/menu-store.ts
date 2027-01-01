@@ -1,6 +1,7 @@
 /**
  * Backwards-compatible facade for menu storage.
- * Delegates to MongoDB Atlas when MONGODB_URI is configured, or atomic local JSON in dev/tests.
+ * Uses Zero-DB bundled JSON (data/menus.json) by default (including on Vercel),
+ * or MongoDB Atlas when MONGODB_URI is explicitly configured.
  */
 export {
   archiveMenuBySlug,

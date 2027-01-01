@@ -123,8 +123,8 @@ export async function pingMongo(): Promise<{
 }> {
   if (!isMongoConfigured()) {
     return {
-      ok: !isVercelRuntime(),
-      mode: isVercelRuntime() ? "unconfigured" : "local-json",
+      ok: true,
+      mode: "local-json",
     };
   }
 

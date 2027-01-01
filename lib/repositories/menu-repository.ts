@@ -104,12 +104,15 @@ interface MongoLogoDoc {
 
 function getStorageMode(): "mongodb" | "local-json" {
   if (isMongoConfigured()) return "mongodb";
-  if (isVercelRuntime()) {
+  return "local-json";
+}
+
+function assertWritableLocalStore(): void {
+  if (isVercelRuntime() && !isMongoConfigured()) {
     throw new DatabaseUnavailableError(
-      "MONGODB_URI is required in Vercel production. Add it in Vercel Project Settings → Environment Variables."
+      "This deployment runs in Zero-DB static mode (data/menus.json). Add or edit menus locally and run git push to publish updates."
     );
   }
-  return "local-json";
 }
 
 function parseDataUrlMeta(
@@ -572,6 +575,7 @@ export async function createMenu(input: SaveMenuInput): Promise<MenuRecord> {
     );
   }
 
+  assertWritableLocalStore();
   return runSerialized(async () => {
     const filePath = getDataFilePath();
     const menus = await readJsonMenus();
@@ -643,6 +647,7 @@ export async function updateMenu(
     return toMenuRecord(result, fields.qrDesign.customLogoDataUrl, fields.headerLogo);
   }
 
+  assertWritableLocalStore();
   return runSerialized(async () => {
     const filePath = getDataFilePath();
     const menus = await readJsonMenus();
@@ -684,6 +689,7 @@ export async function saveMenu(
     return { menu: created, created: true };
   }
 
+  assertWritableLocalStore();
   return runSerialized(async () => {
     const fields = sanitizeSaveFields(input);
     const filePath = getDataFilePath();
@@ -735,6 +741,7 @@ export async function archiveMenuBySlug(slug: string): Promise<boolean> {
     return res.matchedCount > 0;
   }
 
+  assertWritableLocalStore();
   return runSerialized(async () => {
     const filePath = getDataFilePath();
     const menus = await readJsonMenus();
@@ -760,6 +767,7 @@ export async function restoreMenuBySlug(slug: string): Promise<boolean> {
     return res.matchedCount > 0;
   }
 
+  assertWritableLocalStore();
   return runSerialized(async () => {
     const filePath = getDataFilePath();
     const menus = await readJsonMenus();
@@ -786,6 +794,7 @@ export async function deleteMenuBySlug(slug: string): Promise<boolean> {
     return res.deletedCount > 0;
   }
 
+  assertWritableLocalStore();
   return runSerialized(async () => {
     const filePath = getDataFilePath();
     const menus = await readJsonMenus();

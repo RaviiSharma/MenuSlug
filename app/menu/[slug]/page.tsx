@@ -3,10 +3,19 @@ import { notFound } from "next/navigation";
 import { MenuViewer } from "@/components/MenuViewer";
 import { DatabaseUnavailableError } from "@/lib/db/mongodb";
 import { checkDriveFileAccess } from "@/lib/drive";
-import { getPublicMenuBySlug } from "@/lib/menu-store";
+import { getPublicMenuBySlug, listMenus } from "@/lib/menu-store";
 
-export const dynamic = "force-dynamic";
-export const revalidate = 0;
+// Pre-build every menu in data/menus.json as static CDN pages and refresh Drive access hourly.
+export const revalidate = 3600;
+
+export async function generateStaticParams(): Promise<Array<{ slug: string }>> {
+  try {
+    const menus = await listMenus({ includeArchived: false });
+    return menus.map((menu) => ({ slug: menu.slug }));
+  } catch {
+    return [];
+  }
+}
 
 type MenuPageProps = {
   params: Promise<{ slug: string }>;
