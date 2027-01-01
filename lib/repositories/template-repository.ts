@@ -1,10 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { ObjectId } from "mongodb";
 import {
-  DatabaseUnavailableError,
   getMongoDb,
   isMongoConfigured,
-  isVercelRuntime,
 } from "../db/mongodb";
 import { normalizeQrDesign, type QrDesignConfig, type QrTemplate } from "../qr-design";
 import { TEMPLATE_NAME_MAX_LENGTH } from "../validation";
@@ -25,11 +23,6 @@ const localFallbackTemplates = new Map<string, QrTemplate>();
 
 function getMode(): "mongodb" | "local-memory" {
   if (isMongoConfigured()) return "mongodb";
-  if (isVercelRuntime()) {
-    throw new DatabaseUnavailableError(
-      "MONGODB_URI is required in Vercel production."
-    );
-  }
   return "local-memory";
 }
 

@@ -1396,7 +1396,7 @@ export function MenuMaker({
               <p className="text-sm text-ink-muted">
                 {storageMode === "mongodb"
                   ? "Synced securely to MongoDB Atlas — archived menus can be restored anytime."
-                  : "Stored locally in data/menus.json — connect MONGODB_URI for Vercel production persistence."}
+                  : "Zero-DB static mode (data/menus.json) — add or edit menus locally and git push to publish on Vercel."}
               </p>
             </div>
 
